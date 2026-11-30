@@ -1,0 +1,686 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import com.example.data.JiexiRepository
+import com.example.data.MediaCatalogDefaults
+import com.example.data.PreferencesRepository
+import com.example.model.DanmakuItem
+import com.example.model.DanmakuMode
+import com.example.model.DanmakuSize
+import com.example.model.EpisodeItem
+import com.example.model.ParsingLine
+import com.example.model.PlayerSettings
+import com.example.model.SearchResultItem
+import com.example.model.VideoMedia
+import com.example.model.VideoTechnicalStats
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class PlayerUiState(
+  val media: VideoMedia = MediaCatalogDefaults.createDefaultDiRenJieMedia(),
+  val currentEpisodeIndex: Int = 0,
+  val settings: PlayerSettings = PlayerSettings(),
+  val lines: List<ParsingLine> = MediaCatalogDefaults.defaultLines,
+  val isPlaying: Boolean = false,
+  val isBuffering: Boolean = true,
+  val playerError: String? = null,
+  val currentPositionMs: Long = 0L,
+  val durationMs: Long = 0L,
+  val bufferedPositionMs: Long = 0L,
+  val volume: Float = 0.7f,
+  val videoWidth: Int = 0,
+  val videoHeight: Int = 0,
+  val detectedFps: Float = 25.0f,
+  val danmakuList: List<DanmakuItem> = emptyList(),
+  val blockedWords: List<String> = MediaCatalogDefaults.defaultBlockedWords,
+  val episodeProgressMap: Map<Int, Long> = emptyMap(),
+  val memoryResumePositionMs: Long? = null,
+  val searchQuery: String = "",
+  val searchSuggestions: List<String> = emptyList(),
+  val isSearching: Boolean = false,
+  val searchResults: List<SearchResultItem> = emptyList(),
+  val searchError: String? = null,
+  val searchHistory: List<String> = emptyList(),
+  val statusMessage: String? = null,
+  val isLoadingPage: Boolean = false,
+) {
+  val currentEpisode: EpisodeItem
+    get() = media.episodes.getOrElse(currentEpisodeIndex) { media.episodes.first() }
+
+  val currentLine: ParsingLine
+    get() = lines.firstOrNull { it.id == settings.selectedLineId } ?: lines[1]
+
+  val hasNextEpisode: Boolean
+    get() = currentEpisodeIndex < media.episodes.lastIndex
+
+  val technicalStats: VideoTechnicalStats
+    get() =
+      VideoTechnicalStats(
+        playerVersion =
+          if (settings.useWebParser) "WebView 线路解析内核" else "Media3 ExoPlayer 1.5.1",
+        fps = detectedFps,
+        videoType =
+          if (currentEpisode.streamUrl.contains(".m3u8", ignoreCase = true)) "HLS (M3U8)"
+          else "HTML5 / Stream",
+        videoUrl =
+          if (settings.useWebParser || currentEpisode.streamUrl.isBlank()) currentEpisode.webPlayUrl
+          else currentEpisode.streamUrl,
+        resolution =
+          if (videoWidth > 0 && videoHeight > 0) "$videoWidth × $videoHeight" else "自动探测中",
+        durationMs = durationMs,
+        danmakuId = "${media.danmakuId}_ep${currentEpisodeIndex + 1}",
+        danmakuCount = danmakuList.size,
+      )
+}
+
+@OptIn(UnstableApi::class)
+class PlayerViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val prefsRepo = PreferencesRepository(application)
+  private val jiexiRepo = JiexiRepository()
+
+  private val _uiState = MutableStateFlow(PlayerUiState())
+  val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+  val exoPlayer: ExoPlayer =
+    ExoPlayer.Builder(application).build().apply {
+      volume = 0.7f
+      playWhenReady = true
+    }
+
+  private var introSkippedForCurrentEp = false
+  private var outroTriggeredForCurrentEp = false
+  private var lastSavedProgressMs = 0L
+  private var autocompleteJob: kotlinx.coroutines.Job? = null
+
+  private val playerListener =
+    object : Player.Listener {
+      override fun onIsPlayingChanged(isPlaying: Boolean) {
+        _uiState.update { it.copy(isPlaying = isPlaying) }
+      }
+
+      override fun onPlaybackStateChanged(playbackState: Int) {
+        val buffering = playbackState == Player.STATE_BUFFERING
+        _uiState.update { it.copy(isBuffering = buffering) }
+        if (playbackState == Player.STATE_READY) {
+          val dur = exoPlayer.duration.coerceAtLeast(0L)
+          _uiState.update { it.copy(durationMs = dur, playerError = null) }
+          maybeSkipIntro()
+        } else if (playbackState == Player.STATE_ENDED) {
+          if (!_uiState.value.settings.isLoop && _uiState.value.hasNextEpisode) {
+            playNextEpisode()
+          }
+        }
+      }
+
+      override fun onVideoSizeChanged(videoSize: VideoSize) {
+        if (videoSize.width > 0 && videoSize.height > 0) {
+          _uiState.update {
+            it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height)
+          }
+        }
+      }
+
+      override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+        for (group in tracks.groups) {
+          for (i in 0 until group.length) {
+            val format: Format = group.getTrackFormat(i)
+            if (format.frameRate > 0f) {
+              _uiState.update { it.copy(detectedFps = format.frameRate) }
+              return
+            }
+          }
+        }
+      }
+
+      override fun onPlayerError(error: PlaybackException) {
+        _uiState.update {
+          it.copy(
+            isBuffering = false,
+            playerError = "播放加载失败：${error.localizedMessage ?: "请尝试切换解析线路或开启网页解析"}",
+          )
+        }
+      }
+    }
+
+  init {
+    exoPlayer.addListener(playerListener)
+    observePreferences()
+    startInitialPlayback()
+    startPositionTicker()
+  }
+
+  private fun observePreferences() {
+    viewModelScope.launch {
+      val initialSettings = prefsRepo.settingsFlow.first()
+      _uiState.update { it.copy(settings = initialSettings) }
+      applySettingsToPlayer(initialSettings)
+
+      prefsRepo.settingsFlow.collect { settings ->
+        _uiState.update { it.copy(settings = settings) }
+        applySettingsToPlayer(settings)
+      }
+    }
+    viewModelScope.launch {
+      prefsRepo.blockedWordsFlow.collect { words ->
+        _uiState.update { state ->
+          state.copy(
+            blockedWords = words,
+            danmakuList = filterBlockedDanmaku(state.danmakuList, words),
+          )
+        }
+      }
+    }
+    viewModelScope.launch {
+      prefsRepo.searchHistoryFlow.collect { history ->
+        _uiState.update { it.copy(searchHistory = history) }
+      }
+    }
+  }
+
+  private fun startInitialPlayback() {
+    viewModelScope.launch {
+      val media = _uiState.value.media
+      val progressMap = prefsRepo.getAllEpisodeProgress(media.id, media.episodes.size)
+      _uiState.update { it.copy(episodeProgressMap = progressMap) }
+      selectEpisode(0, autoPlay = true)
+    }
+  }
+
+  private fun startPositionTicker() {
+    viewModelScope.launch {
+      while (isActive) {
+        if (!_uiState.value.settings.useWebParser) {
+          val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+          val dur = exoPlayer.duration.coerceAtLeast(0L)
+          val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+          _uiState.update {
+            it.copy(
+              currentPositionMs = pos,
+              durationMs = dur,
+              bufferedPositionMs = buf,
+            )
+          }
+          checkOutroSkip(pos, dur)
+          if (exoPlayer.isPlaying && kotlin.math.abs(pos - lastSavedProgressMs) >= 3_000L) {
+            lastSavedProgressMs = pos
+            val state = _uiState.value
+            prefsRepo.saveEpisodeProgress(state.media.id, state.currentEpisodeIndex, pos)
+            _uiState.update { s ->
+              s.copy(episodeProgressMap = s.episodeProgressMap + (s.currentEpisodeIndex to pos))
+            }
+          }
+        }
+        delay(250L)
+      }
+    }
+  }
+
+  private fun applySettingsToPlayer(settings: PlayerSettings) {
+    exoPlayer.setPlaybackSpeed(settings.speed)
+    exoPlayer.repeatMode =
+      if (settings.isLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+  }
+
+  private fun maybeSkipIntro() {
+    val state = _uiState.value
+    if (!introSkippedForCurrentEp && state.settings.skipIntroEnabled) {
+      val introMs = state.settings.skipIntroSec * 1000L
+      if (introMs > 0L && exoPlayer.duration > introMs + 5_000L && exoPlayer.currentPosition < introMs) {
+        introSkippedForCurrentEp = true
+        exoPlayer.seekTo(introMs)
+        showStatus("已为您自动跳过片头 ${state.settings.skipIntroSec} 秒")
+      }
+    }
+  }
+
+  private fun checkOutroSkip(posMs: Long, durMs: Long) {
+    val state = _uiState.value
+    if (!outroTriggeredForCurrentEp && state.settings.skipOutroEnabled && durMs > 30_000L) {
+      val outroMs = state.settings.skipOutroSec * 1000L
+      if (outroMs > 0L && durMs - posMs in 1..outroMs) {
+        outroTriggeredForCurrentEp = true
+        if (state.hasNextEpisode) {
+          showStatus("即将跳过片尾，自动播放下一集")
+          playNextEpisode()
+        }
+      }
+    }
+  }
+
+  fun selectEpisode(index: Int, autoPlay: Boolean = true) {
+    val state = _uiState.value
+    val episode = state.media.episodes.getOrNull(index) ?: return
+
+    introSkippedForCurrentEp = false
+    outroTriggeredForCurrentEp = false
+    lastSavedProgressMs = 0L
+
+    _uiState.update {
+      it.copy(
+        currentEpisodeIndex = index,
+        playerError = null,
+        currentPositionMs = 0L,
+        durationMs = 0L,
+        isBuffering = !it.settings.useWebParser,
+        memoryResumePositionMs = null,
+      )
+    }
+
+    viewModelScope.launch {
+      loadDanmakuForCurrentEpisode(state.media.danmakuId, index)
+      val savedPos = prefsRepo.getEpisodeProgress(state.media.id, index)
+      if (savedPos > 10_000L) {
+        _uiState.update { it.copy(memoryResumePositionMs = savedPos) }
+      }
+    }
+
+    if (episode.streamUrl.isBlank()) {
+      // If searched video has no extracted direct stream URL, switch to WebView parser automatically
+      updateSettings { it.copy(useWebParser = true) }
+      exoPlayer.stop()
+      return
+    }
+
+    if (!_uiState.value.settings.useWebParser) {
+      val itemBuilder = MediaItem.Builder().setUri(Uri.parse(episode.streamUrl))
+      if (episode.streamUrl.contains(".m3u8", ignoreCase = true)) {
+        itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+      }
+      exoPlayer.setMediaItem(itemBuilder.build())
+      exoPlayer.prepare()
+      exoPlayer.playWhenReady = autoPlay
+    }
+  }
+
+  private suspend fun loadDanmakuForCurrentEpisode(danmakuId: String, episodeIndex: Int) {
+    val seed = MediaCatalogDefaults.initialDanmakuForEpisode(danmakuId, episodeIndex)
+    val userItems = prefsRepo.loadUserDanmaku(danmakuId, episodeIndex)
+    val blocked = _uiState.value.blockedWords
+    val combined =
+      filterBlockedDanmaku((seed + userItems).sortedBy { it.timeMs }, blocked)
+    _uiState.update { it.copy(danmakuList = combined) }
+  }
+
+  private fun filterBlockedDanmaku(
+    list: List<DanmakuItem>,
+    blockedWords: List<String>,
+  ): List<DanmakuItem> {
+    if (blockedWords.isEmpty()) return list
+    return list.filter { item ->
+      blockedWords.none { word -> word.isNotBlank() && item.text.contains(word, ignoreCase = true) }
+    }
+  }
+
+  fun togglePlayPause() {
+    if (exoPlayer.isPlaying) {
+      exoPlayer.pause()
+    } else {
+      if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
+        exoPlayer.prepare()
+      }
+      exoPlayer.play()
+    }
+  }
+
+  fun playNextEpisode() {
+    val nextIdx = _uiState.value.currentEpisodeIndex + 1
+    if (nextIdx < _uiState.value.media.episodes.size) {
+      selectEpisode(nextIdx, autoPlay = true)
+      showStatus("正在切换至 ${_uiState.value.media.episodes[nextIdx].title}")
+    } else {
+      showStatus("已经是最后一集了")
+    }
+  }
+
+  fun seekTo(positionMs: Long) {
+    val dur = _uiState.value.durationMs
+    val clamped = if (dur > 0) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+    exoPlayer.seekTo(clamped)
+    _uiState.update { it.copy(currentPositionMs = clamped) }
+  }
+
+  fun seekBy(deltaMs: Long) {
+    seekTo(_uiState.value.currentPositionMs + deltaMs)
+  }
+
+  fun resumeFromMemory() {
+    val target = _uiState.value.memoryResumePositionMs ?: return
+    seekTo(target)
+    _uiState.update { it.copy(memoryResumePositionMs = null) }
+    showStatus("已跳转至上次观看位置")
+  }
+
+  fun dismissMemoryPrompt() {
+    _uiState.update { it.copy(memoryResumePositionMs = null) }
+  }
+
+  fun setVolume(volume: Float) {
+    val clamped = volume.coerceIn(0f, 1f)
+    exoPlayer.volume = clamped
+    _uiState.update { it.copy(volume = clamped) }
+  }
+
+  fun setSpeed(speed: Float) {
+    updateSettings { it.copy(speed = speed) }
+    showStatus("播放速度已切换为 ${if (speed == 1.0f) "正常" else "${speed}x"}")
+  }
+
+  fun toggleDanmakuEnabled() {
+    val next = !_uiState.value.settings.danmakuEnabled
+    updateSettings { it.copy(danmakuEnabled = next) }
+    showStatus(if (next) "已开启弹幕" else "已关闭弹幕")
+  }
+
+  fun setDanmakuOpacity(opacity: Float) {
+    updateSettings { it.copy(danmakuOpacity = opacity.coerceIn(0.1f, 1.0f)) }
+  }
+
+  fun setDanmakuUnlimited(unlimited: Boolean) {
+    updateSettings { it.copy(danmakuUnlimited = unlimited) }
+  }
+
+  fun setComposeMode(mode: DanmakuMode) {
+    updateSettings { it.copy(composeMode = mode) }
+  }
+
+  fun setComposeSize(size: DanmakuSize) {
+    updateSettings { it.copy(composeSize = size) }
+  }
+
+  fun setComposeColor(colorArgb: Long) {
+    updateSettings { it.copy(composeColorArgb = colorArgb) }
+  }
+
+  fun setLoop(loop: Boolean) {
+    updateSettings { it.copy(isLoop = loop) }
+  }
+
+  fun setSkipIntro(enabled: Boolean, seconds: Int) {
+    updateSettings { it.copy(skipIntroEnabled = enabled, skipIntroSec = seconds.coerceIn(0, 600)) }
+  }
+
+  fun setSkipOutro(enabled: Boolean, seconds: Int) {
+    updateSettings { it.copy(skipOutroEnabled = enabled, skipOutroSec = seconds.coerceIn(0, 600)) }
+  }
+
+  fun setUseWebParser(useWeb: Boolean) {
+    val currentEp = _uiState.value.currentEpisode
+    if (!useWeb && currentEp.streamUrl.isBlank()) {
+      showStatus("当前搜索剧集暂无直连HLS地址，保持网页解析内核")
+      return
+    }
+    updateSettings { it.copy(useWebParser = useWeb) }
+    if (useWeb) {
+      exoPlayer.pause()
+      showStatus("已切换至网页解析内核 (${_uiState.value.currentLine.name})")
+    } else {
+      selectEpisode(_uiState.value.currentEpisodeIndex, autoPlay = true)
+      showStatus("已切换至原生 HLS 播放器")
+    }
+  }
+
+  fun selectParsingLine(lineId: String) {
+    val line = _uiState.value.lines.firstOrNull { it.id == lineId } ?: return
+    val preferWeb = lineId != "auto" && lineId != "0" && _uiState.value.currentEpisode.streamUrl.isBlank()
+    updateSettings {
+      it.copy(
+        selectedLineId = lineId,
+        useWebParser = if (preferWeb) true else it.useWebParser,
+      )
+    }
+    if (!preferWeb && !_uiState.value.settings.useWebParser) {
+      // Re-prepare native stream cleanly
+      selectEpisode(_uiState.value.currentEpisodeIndex, autoPlay = true)
+    }
+    showStatus("已切换至 ${line.name}")
+  }
+
+  fun selectSourceFlag(index: Int) {
+    val currentMedia = _uiState.value.media
+    val targetSource = currentMedia.sources.getOrNull(index) ?: return
+    val nextEpisodes =
+      if (targetSource.episodes.isNotEmpty()) targetSource.episodes else currentMedia.episodes
+    _uiState.update { state ->
+      state.copy(
+        media =
+          state.media.copy(
+            selectedSourceIndex = index,
+            episodes = nextEpisodes,
+          )
+      )
+    }
+    if (targetSource.episodes.isNotEmpty()) {
+      selectEpisode(0, autoPlay = true)
+      showStatus("已切换播放源：${targetSource.name}")
+    }
+  }
+
+  fun sendDanmaku(rawText: String) {
+    val text = rawText.trim().take(30)
+    if (text.isEmpty()) return
+    val state = _uiState.value
+    val hitBlocked =
+      state.blockedWords.firstOrNull { w -> w.isNotBlank() && text.contains(w, ignoreCase = true) }
+    if (hitBlocked != null) {
+      showStatus("弹幕包含违禁词“$hitBlocked”，发送失败")
+      return
+    }
+    val nowLabel = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
+    val newItem =
+      DanmakuItem(
+        id = "user_${System.currentTimeMillis()}",
+        text = text,
+        timeMs = state.currentPositionMs.coerceAtLeast(500L),
+        colorArgb = state.settings.composeColorArgb,
+        mode = state.settings.composeMode,
+        size = state.settings.composeSize,
+        sentAt = nowLabel,
+        isSelf = true,
+      )
+    val updatedList = (state.danmakuList + newItem).sortedBy { it.timeMs }
+    _uiState.update { it.copy(danmakuList = updatedList) }
+
+    viewModelScope.launch {
+      val existingUser = prefsRepo.loadUserDanmaku(state.media.danmakuId, state.currentEpisodeIndex)
+      prefsRepo.saveUserDanmaku(
+        state.media.danmakuId,
+        state.currentEpisodeIndex,
+        existingUser + newItem,
+      )
+    }
+    showStatus("弹幕已发射")
+  }
+
+  fun reportAndHideDanmaku(item: DanmakuItem) {
+    _uiState.update { state ->
+      state.copy(danmakuList = state.danmakuList.filterNot { it.id == item.id })
+    }
+    showStatus("已举报并屏蔽该弹幕")
+  }
+
+  fun addBlockedWord(word: String) {
+    val clean = word.trim()
+    if (clean.isEmpty()) return
+    val updated = (_uiState.value.blockedWords + clean).distinct()
+    _uiState.update { state ->
+      state.copy(
+        blockedWords = updated,
+        danmakuList = filterBlockedDanmaku(state.danmakuList, updated),
+      )
+    }
+    viewModelScope.launch { prefsRepo.saveBlockedWords(updated) }
+  }
+
+  fun removeBlockedWord(word: String) {
+    val updated = _uiState.value.blockedWords.filterNot { it == word }
+    _uiState.update { it.copy(blockedWords = updated) }
+    viewModelScope.launch { prefsRepo.saveBlockedWords(updated) }
+  }
+
+  fun updateSearchQuery(query: String) {
+    _uiState.update { it.copy(searchQuery = query) }
+    autocompleteJob?.cancel()
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) {
+      _uiState.update { it.copy(searchSuggestions = emptyList()) }
+      return
+    }
+    autocompleteJob =
+      viewModelScope.launch {
+        delay(280L)
+        val suggestions = jiexiRepo.fetchAutocomplete(trimmed)
+        if (_uiState.value.searchQuery.trim() == trimmed) {
+          _uiState.update { it.copy(searchSuggestions = suggestions) }
+        }
+      }
+  }
+
+  fun executeSearch(queryOverride: String? = null) {
+    val query = (queryOverride ?: _uiState.value.searchQuery).trim()
+    if (query.isEmpty()) return
+
+    autocompleteJob?.cancel()
+    _uiState.update {
+      it.copy(
+        searchQuery = query,
+        searchSuggestions = emptyList(),
+        isSearching = true,
+        searchError = null,
+      )
+    }
+    viewModelScope.launch {
+      prefsRepo.addSearchHistory(query)
+      jiexiRepo
+        .searchVideos(query)
+        .onSuccess { results ->
+          _uiState.update {
+            it.copy(
+              isSearching = false,
+              searchResults = results,
+              searchError =
+                if (results.isEmpty()) "未找到“$query”相关结果，您也可以直接输入 .m3u8 / .mp4 播放链接"
+                else null,
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isSearching = false,
+              searchError = "搜索暂时不可用：${err.localizedMessage ?: "网络请求异常"}",
+            )
+          }
+        }
+    }
+  }
+
+  fun openSearchResult(item: SearchResultItem) {
+    _uiState.update { it.copy(isLoadingPage = true) }
+    viewModelScope.launch {
+      jiexiRepo
+        .loadMediaFromPageUrl(item.pageUrl, item.title)
+        .onSuccess { loadedMedia ->
+          val progressMap =
+            prefsRepo.getAllEpisodeProgress(loadedMedia.id, loadedMedia.episodes.size)
+          val hasDirectStream = loadedMedia.episodes.firstOrNull()?.streamUrl?.isNotBlank() == true
+          val nextSettings =
+            if (hasDirectStream) _uiState.value.settings.copy(useWebParser = false)
+            else _uiState.value.settings
+          _uiState.update {
+            it.copy(
+              isLoadingPage = false,
+              media = loadedMedia,
+              episodeProgressMap = progressMap,
+              settings = nextSettings,
+            )
+          }
+          if (hasDirectStream) {
+            prefsRepo.saveSettings(nextSettings)
+          }
+          selectEpisode(0, autoPlay = true)
+          showStatus("已加载《${loadedMedia.title}》")
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isLoadingPage = false,
+              playerError = "打开视频失败：${err.localizedMessage ?: "网络错误"}",
+            )
+          }
+        }
+    }
+  }
+
+  fun restoreDefaultDiRenJie() {
+    val defaultMedia = MediaCatalogDefaults.createDefaultDiRenJieMedia()
+    viewModelScope.launch {
+      val progressMap =
+        prefsRepo.getAllEpisodeProgress(defaultMedia.id, defaultMedia.episodes.size)
+      _uiState.update { state ->
+        state.copy(
+          media = defaultMedia,
+          episodeProgressMap = progressMap,
+          settings = state.settings.copy(useWebParser = false),
+        )
+      }
+      prefsRepo.saveSettings(_uiState.value.settings)
+      selectEpisode(0, autoPlay = true)
+      showStatus("已恢复默认剧集：《神探狄仁杰1》")
+    }
+  }
+
+  fun showStatus(message: String) {
+    _uiState.update { it.copy(statusMessage = message) }
+  }
+
+  fun clearStatus() {
+    _uiState.update { it.copy(statusMessage = null) }
+  }
+
+  private fun updateSettings(transform: (PlayerSettings) -> PlayerSettings) {
+    val updated = transform(_uiState.value.settings)
+    _uiState.update { it.copy(settings = updated) }
+    applySettingsToPlayer(updated)
+    viewModelScope.launch { prefsRepo.saveSettings(updated) }
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    exoPlayer.removeListener(playerListener)
+    exoPlayer.release()
+  }
+}
+
+fun formatTimeMs(ms: Long): String {
+  val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
+  val hours = totalSec / 3600
+  val mins = (totalSec % 3600) / 60
+  val secs = totalSec % 60
+  return if (hours > 0) {
+    String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
+  } else {
+    String.format(Locale.US, "%02d:%02d", mins, secs)
+  }
+}

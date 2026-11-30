@@ -1,0 +1,6 @@
+{
+  "name": "云幕影院",
+  "description": "支持HLS高清播放、实时弹幕互动、多线路解析与影视搜索的Material 3视频播放器",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

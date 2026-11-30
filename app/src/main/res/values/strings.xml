@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">云幕影院</string>
+    <string name="now_playing_prefix">正在播放</string>
+    <string name="cant_play_switch">不能播？点我换线</string>
+    <string name="search_video_hint">输入视频名称或播放地址</string>
+    <string name="search_video_action">搜索视频</string>
+    <string name="danmaku_input_hint">发个弹幕见证当下</string>
+    <string name="danmaku_send">发送</string>
+    <string name="danmaku_rules_title">弹幕礼仪</string>
+    <string name="danmaku_rules_body">请文明发言，共同维护和谐友善的观影氛围。请勿发送广告、刷屏、人身攻击、剧透引战或违法违规信息；系统将自动过滤违禁关键词。</string>
+    <string name="tab_episodes">选集</string>
+    <string name="tab_danmaku">弹幕列表</string>
+    <string name="tab_lines_search">线路与搜索</string>
+    <string name="next_episode">下一集</string>
+    <string name="pip_mode">画中画</string>
+    <string name="fullscreen_enter">全屏</string>
+    <string name="fullscreen_exit">退出全屏</string>
+    <string name="page_fullscreen">页面全屏</string>
+    <string name="player_settings">播放设置</string>
+    <string name="video_info">视频信息</string>
+    <string name="danmaku_settings">弹幕设置</string>
+    <string name="confirm">确定</string>
+    <string name="close">关闭</string>
+</resources>

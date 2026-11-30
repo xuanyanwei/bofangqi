@@ -1,0 +1,564 @@
+package com.example
+
+import android.app.PictureInPictureParams
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.annotation.RequiresApi
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toAndroidRectF
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.graphics.toRect
+import androidx.core.util.Consumer
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.DanmakuRulesDialog
+import com.example.ui.DanmakuSendBar
+import com.example.ui.DanmakuSettingsSheet
+import com.example.ui.LowerContentTabs
+import com.example.ui.ParsingLinesSheet
+import com.example.ui.PlayerSettingsSheet
+import com.example.ui.PlayerUiState
+import com.example.ui.PlayerViewModel
+import com.example.ui.VideoHeaderCard
+import com.example.ui.VideoInfoDialog
+import com.example.ui.VideoPlayerStage
+import com.example.ui.theme.CinemaPlayerTheme
+
+class MainActivity : ComponentActivity() {
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    setContent {
+      CinemaPlayerTheme {
+        val playerViewModel: PlayerViewModel = viewModel()
+        CinemaPlayerApp(
+          activity = this,
+          viewModel = playerViewModel,
+        )
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CinemaPlayerApp(
+  activity: ComponentActivity,
+  viewModel: PlayerViewModel,
+) {
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val view = LocalView.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+
+  var isLandscapeFullscreen by rememberSaveable { mutableStateOf(false) }
+  var isPageFullscreen by rememberSaveable { mutableStateOf(false) }
+  var isInPipMode by remember { mutableStateOf(false) }
+  var videoBounds by remember { mutableStateOf(Rect()) }
+
+  var showDanmakuSettings by remember { mutableStateOf(false) }
+  var showPlayerSettings by remember { mutableStateOf(false) }
+  var showParsingLines by remember { mutableStateOf(false) }
+  var showVideoInfo by remember { mutableStateOf(false) }
+  var showDanmakuRules by remember { mutableStateOf(false) }
+  var showFullscreenEpisodes by remember { mutableStateOf(false) }
+
+  val pipSupported = remember(activity) {
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+      activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+  }
+
+  // Pause ExoPlayer if app goes fully to background (not in PiP mode)
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP && !activity.isInPictureInPictureMode) {
+        viewModel.exoPlayer.pause()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  // Track PiP mode changes
+  DisposableEffect(activity) {
+    val listener = Consumer<PictureInPictureModeChangedInfo> { info ->
+      isInPipMode = info.isInPictureInPictureMode
+    }
+    activity.addOnPictureInPictureModeChangedListener(listener)
+    onDispose { activity.removeOnPictureInPictureModeChangedListener(listener) }
+  }
+
+  // Keep PictureInPictureParams synced with player bounds & playback state
+  if (pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    val autoEnterPip = uiState.isPlaying && !uiState.settings.useWebParser
+    val aspect =
+      computeSafePipAspectRatio(
+        width = uiState.videoWidth,
+        height = uiState.videoHeight,
+      )
+
+    LaunchedEffect(videoBounds, autoEnterPip, aspect) {
+      val builder = PictureInPictureParams.Builder().setAspectRatio(aspect)
+      if (!videoBounds.isEmpty) {
+        builder.setSourceRectHint(videoBounds)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        builder.setAutoEnterEnabled(autoEnterPip)
+        builder.setSeamlessResizeEnabled(true)
+      }
+      activity.setPictureInPictureParams(builder.build())
+    }
+
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      DisposableEffect(activity, autoEnterPip, videoBounds, aspect) {
+        val leaveListener = Runnable {
+          if (autoEnterPip) {
+            val builder = PictureInPictureParams.Builder().setAspectRatio(aspect)
+            if (!videoBounds.isEmpty) builder.setSourceRectHint(videoBounds)
+            activity.enterPictureInPictureMode(builder.build())
+          }
+        }
+        activity.addOnUserLeaveHintListener(leaveListener)
+        onDispose { activity.removeOnUserLeaveHintListener(leaveListener) }
+      }
+    }
+  }
+
+  // Handle orientation and immersive system bars for fullscreen
+  LaunchedEffect(isLandscapeFullscreen, isPageFullscreen, isInPipMode) {
+    activity.requestedOrientation =
+      if (isLandscapeFullscreen) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+    val insetsController = WindowCompat.getInsetsController(activity.window, view)
+    insetsController.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (isLandscapeFullscreen || isPageFullscreen || isInPipMode) {
+      insetsController.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      insetsController.show(WindowInsetsCompat.Type.systemBars())
+    }
+  }
+
+  BackHandler(enabled = isLandscapeFullscreen || isPageFullscreen) {
+    isLandscapeFullscreen = false
+    isPageFullscreen = false
+  }
+
+  val enterPipAction: () -> Unit = {
+    if (pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val aspect = computeSafePipAspectRatio(uiState.videoWidth, uiState.videoHeight)
+      val builder = PictureInPictureParams.Builder().setAspectRatio(aspect)
+      if (!videoBounds.isEmpty) {
+        builder.setSourceRectHint(videoBounds)
+      }
+      activity.enterPictureInPictureMode(builder.build())
+    } else {
+      viewModel.showStatus("当前设备不支持系统画中画模式")
+    }
+  }
+
+  val isFullViewport = isInPipMode || isLandscapeFullscreen || isPageFullscreen
+
+  Scaffold(
+    modifier = Modifier.fillMaxSize(),
+    contentWindowInsets = if (isFullViewport) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
+  ) { innerPadding ->
+    BoxWithConstraints(
+      modifier =
+        Modifier.fillMaxSize()
+          .background(MaterialTheme.colorScheme.background)
+          .padding(innerPadding)
+    ) {
+      val isTabletExpanded = maxWidth >= 840.dp && !isFullViewport
+
+      val playerModifierBase =
+        Modifier.onGloballyPositioned { coords ->
+          videoBounds = coords.boundsInWindow().toAndroidRectF().toRect()
+        }
+
+      if (isFullViewport) {
+        VideoPlayerStage(
+          exoPlayer = viewModel.exoPlayer,
+          uiState = uiState,
+          isInPipMode = isInPipMode,
+          isFullscreen = isLandscapeFullscreen,
+          isPageFullscreen = isPageFullscreen,
+          onTogglePlayPause = viewModel::togglePlayPause,
+          onNextEpisode = viewModel::playNextEpisode,
+          onSeekTo = viewModel::seekTo,
+          onSeekBy = viewModel::seekBy,
+          onChangeVolume = viewModel::setVolume,
+          onSelectSpeed = viewModel::setSpeed,
+          onToggleDanmaku = viewModel::toggleDanmakuEnabled,
+          onSendDanmaku = viewModel::sendDanmaku,
+          onResumeMemory = viewModel::resumeFromMemory,
+          onDismissMemory = viewModel::dismissMemoryPrompt,
+          onToggleWebParser = viewModel::setUseWebParser,
+          onOpenLinesSheet = { showParsingLines = true },
+          onOpenSettingsSheet = { showPlayerSettings = true },
+          onOpenDanmakuSettingsSheet = { showDanmakuSettings = true },
+          onOpenVideoInfo = { showVideoInfo = true },
+          onOpenFullscreenDrawer = { showFullscreenEpisodes = true },
+          onEnterPip = enterPipAction,
+          onTogglePageFullscreen = { isPageFullscreen = !isPageFullscreen },
+          onToggleFullscreen = {
+            if (isLandscapeFullscreen) {
+              isLandscapeFullscreen = false
+            } else {
+              isPageFullscreen = false
+              isLandscapeFullscreen = true
+            }
+          },
+          onBackClick = {
+            isLandscapeFullscreen = false
+            isPageFullscreen = false
+          },
+          onClearStatus = viewModel::clearStatus,
+          modifier = playerModifierBase.fillMaxSize(),
+        )
+      } else if (isTabletExpanded) {
+        // Adaptive 2-pane layout for Tablets / Foldables
+        Row(
+          modifier = Modifier.fillMaxSize().padding(16.dp),
+          horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+          Column(
+            modifier = Modifier.weight(0.58f).fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            VideoPlayerStage(
+              exoPlayer = viewModel.exoPlayer,
+              uiState = uiState,
+              isInPipMode = false,
+              isFullscreen = false,
+              isPageFullscreen = false,
+              onTogglePlayPause = viewModel::togglePlayPause,
+              onNextEpisode = viewModel::playNextEpisode,
+              onSeekTo = viewModel::seekTo,
+              onSeekBy = viewModel::seekBy,
+              onChangeVolume = viewModel::setVolume,
+              onSelectSpeed = viewModel::setSpeed,
+              onToggleDanmaku = viewModel::toggleDanmakuEnabled,
+              onSendDanmaku = viewModel::sendDanmaku,
+              onResumeMemory = viewModel::resumeFromMemory,
+              onDismissMemory = viewModel::dismissMemoryPrompt,
+              onToggleWebParser = viewModel::setUseWebParser,
+              onOpenLinesSheet = { showParsingLines = true },
+              onOpenSettingsSheet = { showPlayerSettings = true },
+              onOpenDanmakuSettingsSheet = { showDanmakuSettings = true },
+              onOpenVideoInfo = { showVideoInfo = true },
+              onOpenFullscreenDrawer = null,
+              onEnterPip = enterPipAction,
+              onTogglePageFullscreen = { isPageFullscreen = true },
+              onToggleFullscreen = { isLandscapeFullscreen = true },
+              onBackClick = { activity.moveTaskToBack(true) },
+              onClearStatus = viewModel::clearStatus,
+              modifier = playerModifierBase.fillMaxWidth().aspectRatio(16f / 9f),
+            )
+
+            DanmakuSendBar(
+              danmakuEnabled = uiState.settings.danmakuEnabled,
+              composeColorArgb = uiState.settings.composeColorArgb,
+              onSendDanmaku = viewModel::sendDanmaku,
+              onOpenDanmakuSettings = { showDanmakuSettings = true },
+              onOpenDanmakuRules = { showDanmakuRules = true },
+              onToggleDanmaku = viewModel::toggleDanmakuEnabled,
+            )
+
+            VideoHeaderCard(
+              uiState = uiState,
+              onCantPlaySwitchClick = { showParsingLines = true },
+              onOpenVideoInfo = { showVideoInfo = true },
+              onRestoreDefault = viewModel::restoreDefaultDiRenJie,
+            )
+          }
+
+          Surface(
+            modifier = Modifier.weight(0.42f).fillMaxHeight(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+          ) {
+            LowerContentTabs(
+              uiState = uiState,
+              onSelectEpisode = { viewModel.selectEpisode(it, autoPlay = true) },
+              onSelectSource = viewModel::selectSourceFlag,
+              onSeekTo = viewModel::seekTo,
+              onReportDanmaku = viewModel::reportAndHideDanmaku,
+              onSelectLine = viewModel::selectParsingLine,
+              onToggleWebParser = viewModel::setUseWebParser,
+              onUpdateSearchQuery = viewModel::updateSearchQuery,
+              onExecuteSearch = viewModel::executeSearch,
+              onOpenSearchResult = viewModel::openSearchResult,
+            )
+          }
+        }
+      } else {
+        // Compact Mobile Portrait Layout
+        Column(modifier = Modifier.fillMaxSize()) {
+          VideoPlayerStage(
+            exoPlayer = viewModel.exoPlayer,
+            uiState = uiState,
+            isInPipMode = false,
+            isFullscreen = false,
+            isPageFullscreen = false,
+            onTogglePlayPause = viewModel::togglePlayPause,
+            onNextEpisode = viewModel::playNextEpisode,
+            onSeekTo = viewModel::seekTo,
+            onSeekBy = viewModel::seekBy,
+            onChangeVolume = viewModel::setVolume,
+            onSelectSpeed = viewModel::setSpeed,
+            onToggleDanmaku = viewModel::toggleDanmakuEnabled,
+            onSendDanmaku = viewModel::sendDanmaku,
+            onResumeMemory = viewModel::resumeFromMemory,
+            onDismissMemory = viewModel::dismissMemoryPrompt,
+            onToggleWebParser = viewModel::setUseWebParser,
+            onOpenLinesSheet = { showParsingLines = true },
+            onOpenSettingsSheet = { showPlayerSettings = true },
+            onOpenDanmakuSettingsSheet = { showDanmakuSettings = true },
+            onOpenVideoInfo = { showVideoInfo = true },
+            onOpenFullscreenDrawer = null,
+            onEnterPip = enterPipAction,
+            onTogglePageFullscreen = { isPageFullscreen = true },
+            onToggleFullscreen = { isLandscapeFullscreen = true },
+            onBackClick = { activity.moveTaskToBack(true) },
+            onClearStatus = viewModel::clearStatus,
+            modifier = playerModifierBase.fillMaxWidth().aspectRatio(16f / 9f),
+          )
+
+          Spacer(Modifier.height(8.dp))
+
+          DanmakuSendBar(
+            danmakuEnabled = uiState.settings.danmakuEnabled,
+            composeColorArgb = uiState.settings.composeColorArgb,
+            onSendDanmaku = viewModel::sendDanmaku,
+            onOpenDanmakuSettings = { showDanmakuSettings = true },
+            onOpenDanmakuRules = { showDanmakuRules = true },
+            onToggleDanmaku = viewModel::toggleDanmakuEnabled,
+            modifier = Modifier.padding(horizontal = 12.dp),
+          )
+
+          Spacer(Modifier.height(8.dp))
+
+          VideoHeaderCard(
+            uiState = uiState,
+            onCantPlaySwitchClick = { showParsingLines = true },
+            onOpenVideoInfo = { showVideoInfo = true },
+            onRestoreDefault = viewModel::restoreDefaultDiRenJie,
+            modifier = Modifier.padding(horizontal = 12.dp),
+          )
+
+          Spacer(Modifier.height(4.dp))
+
+          LowerContentTabs(
+            uiState = uiState,
+            onSelectEpisode = { viewModel.selectEpisode(it, autoPlay = true) },
+            onSelectSource = viewModel::selectSourceFlag,
+            onSeekTo = viewModel::seekTo,
+            onReportDanmaku = viewModel::reportAndHideDanmaku,
+            onSelectLine = viewModel::selectParsingLine,
+            onToggleWebParser = viewModel::setUseWebParser,
+            onUpdateSearchQuery = viewModel::updateSearchQuery,
+            onExecuteSearch = viewModel::executeSearch,
+            onOpenSearchResult = viewModel::openSearchResult,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+  }
+
+  // Sheets & Dialogs
+  if (showDanmakuSettings) {
+    DanmakuSettingsSheet(
+      settings = uiState.settings,
+      onDismiss = { showDanmakuSettings = false },
+      onToggleUnlimited = viewModel::setDanmakuUnlimited,
+      onChangeOpacity = viewModel::setDanmakuOpacity,
+      onSelectMode = viewModel::setComposeMode,
+      onSelectSize = viewModel::setComposeSize,
+      onSelectColor = viewModel::setComposeColor,
+    )
+  }
+
+  if (showPlayerSettings) {
+    PlayerSettingsSheet(
+      settings = uiState.settings,
+      onDismiss = { showPlayerSettings = false },
+      onSelectSpeed = viewModel::setSpeed,
+      onToggleLoop = viewModel::setLoop,
+      onUpdateSkipIntro = viewModel::setSkipIntro,
+      onUpdateSkipOutro = viewModel::setSkipOutro,
+      onToggleWebParser = viewModel::setUseWebParser,
+    )
+  }
+
+  if (showParsingLines) {
+    ParsingLinesSheet(
+      lines = uiState.lines,
+      selectedLineId = uiState.settings.selectedLineId,
+      useWebParser = uiState.settings.useWebParser,
+      onDismiss = { showParsingLines = false },
+      onSelectLine = viewModel::selectParsingLine,
+      onToggleWebParser = viewModel::setUseWebParser,
+    )
+  }
+
+  if (showVideoInfo) {
+    VideoInfoDialog(
+      stats = uiState.technicalStats,
+      blockedWords = uiState.blockedWords,
+      onAddBlockedWord = viewModel::addBlockedWord,
+      onRemoveBlockedWord = viewModel::removeBlockedWord,
+      onDismiss = { showVideoInfo = false },
+    )
+  }
+
+  if (showDanmakuRules) {
+    DanmakuRulesDialog(onDismiss = { showDanmakuRules = false })
+  }
+
+  if (showFullscreenEpisodes) {
+    FullscreenEpisodeSheet(
+      uiState = uiState,
+      onSelectEpisode = { idx ->
+        viewModel.selectEpisode(idx, autoPlay = true)
+        showFullscreenEpisodes = false
+      },
+      onDismiss = { showFullscreenEpisodes = false },
+    )
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FullscreenEpisodeSheet(
+  uiState: PlayerUiState,
+  onSelectEpisode: (Int) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text(
+        "选集 · ${uiState.media.title} (${uiState.media.episodes.size}集)",
+        style = MaterialTheme.typography.titleLarge,
+      )
+      LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 100.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 12.dp),
+        modifier = Modifier.heightIn(max = 300.dp),
+      ) {
+        items(uiState.media.episodes, key = { it.index }) { ep ->
+          val selected = ep.index == uiState.currentEpisodeIndex
+          Surface(
+            onClick = { onSelectEpisode(ep.index) },
+            color =
+              if (selected) MaterialTheme.colorScheme.primaryContainer
+              else MaterialTheme.colorScheme.surfaceContainerHigh,
+            border =
+              if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+              else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.testTag("fs_episode_item_${ep.index + 1}"),
+          ) {
+            Box(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+              contentAlignment = androidx.compose.ui.Alignment.Center,
+            ) {
+              Text(
+                text = ep.title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color =
+                  if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                  else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@RequiresApi(Build.VERSION_CODES.O)
+private fun computeSafePipAspectRatio(width: Int, height: Int): Rational {
+  if (width <= 0 || height <= 0) return Rational(16, 9)
+  val raw = width.toFloat() / height.toFloat()
+  // Android PiP requires ratio between 1:2.39 (~0.418) and 2.39:1
+  return when {
+    raw < 0.45f -> Rational(9, 20)
+    raw > 2.35f -> Rational(235, 100)
+    else -> Rational(width, height)
+  }
+}
