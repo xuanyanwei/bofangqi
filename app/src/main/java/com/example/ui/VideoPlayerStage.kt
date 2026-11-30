@@ -4,11 +4,13 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -24,13 +26,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropFree
@@ -79,6 +87,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -155,6 +164,12 @@ fun VideoPlayerStage(
   var fullscreenDanmakuDraft by remember { mutableStateOf("") }
   var clockText by remember { mutableStateOf("00:00:00") }
 
+  val isAnyFullscreen = (isFullscreen || isPageFullscreen) && !isInPipMode
+  var fillMode by remember { mutableStateOf(VideoFillMode.FIT) }
+  LaunchedEffect(isAnyFullscreen) {
+    fillMode = if (isAnyFullscreen) VideoFillMode.ZOOM else VideoFillMode.FIT
+  }
+
   // Live clock in top bar (#stats equivalent)
   LaunchedEffect(Unit) {
     val formatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -196,10 +211,17 @@ fun VideoPlayerStage(
       WebParserVideoView(
         url = uiState.currentEpisode.webPlayUrl.ifBlank { uiState.media.pageUrl },
         lineId = uiState.settings.selectedLineId,
+        isFullViewport = isAnyFullscreen,
+        webObjectFit = fillMode.webObjectFit,
         modifier = Modifier.fillMaxSize(),
       )
     } else {
-      ExoPlayerSurfaceView(exoPlayer = exoPlayer, modifier = Modifier.fillMaxSize())
+      ExoPlayerSurfaceView(
+        exoPlayer = exoPlayer,
+        resizeMode = fillMode.resizeMode,
+        keepScreenOn = uiState.isPlaying || uiState.isBuffering,
+        modifier = Modifier.fillMaxSize(),
+      )
     }
 
     // 2. Danmaku Overlay
@@ -446,6 +468,13 @@ fun VideoPlayerStage(
                 listOf(Color(0xD9000000), Color(0x66000000), Color.Transparent)
               )
             )
+            .then(
+              if (isAnyFullscreen)
+                Modifier.windowInsetsPadding(
+                  WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                )
+              else Modifier
+            )
             .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -506,6 +535,24 @@ fun VideoPlayerStage(
           }
         }
 
+        if (isAnyFullscreen) {
+          Surface(
+            onClick = { fillMode = fillMode.next() },
+            color = Color.White.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.padding(end = 4.dp).testTag("btn_video_fill_mode"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(Icons.Default.AspectRatio, contentDescription = "画面比例", tint = CinemaCyan, modifier = Modifier.size(14.dp))
+              Text(fillMode.label, color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
+
         if ((isFullscreen || isPageFullscreen) && onOpenFullscreenDrawer != null) {
           Surface(
             onClick = onOpenFullscreenDrawer,
@@ -555,6 +602,13 @@ fun VideoPlayerStage(
           modifier =
             Modifier.fillMaxWidth()
               .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+              .then(
+                if (isAnyFullscreen)
+                  Modifier.windowInsetsPadding(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                  )
+                else Modifier
+              )
               .padding(horizontal = 12.dp, vertical = 6.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -592,6 +646,17 @@ fun VideoPlayerStage(
           }
 
           Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+              onClick = onToggleFullscreen,
+              modifier = Modifier.size(48.dp).testTag("btn_web_fullscreen"),
+            ) {
+              Icon(
+                if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                contentDescription = if (isFullscreen) "退出全屏" else "全屏",
+                tint = Color.White,
+                modifier = Modifier.size(26.dp),
+              )
+            }
             IconButton(onClick = onEnterPip, modifier = Modifier.size(48.dp)) {
               Icon(
                 Icons.Default.PictureInPictureAlt,
@@ -600,13 +665,18 @@ fun VideoPlayerStage(
                 modifier = Modifier.size(21.dp),
               )
             }
-            IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(48.dp)) {
-              Icon(
-                if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                contentDescription = if (isFullscreen) "退出全屏" else "全屏",
-                tint = Color.White,
-                modifier = Modifier.size(26.dp),
-              )
+            if (!isFullscreen) {
+              IconButton(
+                onClick = onTogglePageFullscreen,
+                modifier = Modifier.size(48.dp).testTag("btn_web_page_fullscreen"),
+              ) {
+                Icon(
+                  Icons.Default.CropFree,
+                  contentDescription = if (isPageFullscreen) "退出页面全屏" else "页面全屏",
+                  tint = if (isPageFullscreen) CinemaCyan else Color.White,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
             }
           }
         }
@@ -626,6 +696,13 @@ fun VideoPlayerStage(
                 Brush.verticalGradient(
                   listOf(Color.Transparent, Color(0x99000000), Color(0xE6000000))
                 )
+              )
+              .then(
+                if (isAnyFullscreen)
+                  Modifier.windowInsetsPadding(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                  )
+                else Modifier
               )
               .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
@@ -938,9 +1015,29 @@ fun VideoPlayerStage(
 }
 
 @OptIn(UnstableApi::class)
+private enum class VideoFillMode(
+  val label: String,
+  val resizeMode: Int,
+  val webObjectFit: String,
+) {
+  FIT("适应", AspectRatioFrameLayout.RESIZE_MODE_FIT, "contain"),
+  ZOOM("铺满", AspectRatioFrameLayout.RESIZE_MODE_ZOOM, "cover"),
+  FILL("拉伸", AspectRatioFrameLayout.RESIZE_MODE_FILL, "fill");
+
+  fun next(): VideoFillMode =
+    when (this) {
+      ZOOM -> FILL
+      FILL -> FIT
+      FIT -> ZOOM
+    }
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 private fun ExoPlayerSurfaceView(
   exoPlayer: ExoPlayer,
+  resizeMode: Int,
+  keepScreenOn: Boolean,
   modifier: Modifier = Modifier,
 ) {
   AndroidView(
@@ -953,7 +1050,8 @@ private fun ExoPlayerSurfaceView(
             ViewGroup.LayoutParams.MATCH_PARENT,
           )
         useController = false
-        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        this.resizeMode = resizeMode
+        this.keepScreenOn = keepScreenOn
         player = exoPlayer
       }
     },
@@ -961,8 +1059,15 @@ private fun ExoPlayerSurfaceView(
       if (view.player !== exoPlayer) {
         view.player = exoPlayer
       }
+      if (view.resizeMode != resizeMode) {
+        view.resizeMode = resizeMode
+      }
+      view.keepScreenOn = keepScreenOn
     },
-    onRelease = { view -> view.player = null },
+    onRelease = { view ->
+      view.keepScreenOn = false
+      view.player = null
+    },
   )
 }
 
@@ -971,56 +1076,170 @@ private fun ExoPlayerSurfaceView(
 private fun WebParserVideoView(
   url: String,
   lineId: String,
+  isFullViewport: Boolean,
+  webObjectFit: String,
   modifier: Modifier = Modifier,
 ) {
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var customFullscreenView by remember { mutableStateOf<View?>(null) }
+  var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+  var lastInjectedStyleKey by remember { mutableStateOf<String?>(null) }
+  val latestFullViewport by rememberUpdatedState(isFullViewport)
+  val latestWebObjectFit by rememberUpdatedState(webObjectFit)
 
   DisposableEffect(Unit) {
     onDispose {
+      customViewCallback?.onCustomViewHidden()
+      customFullscreenView = null
+      customViewCallback = null
       webViewRef?.stopLoading()
       webViewRef?.destroy()
       webViewRef = null
     }
   }
 
-  AndroidView(
-    modifier = modifier,
-    factory = { ctx ->
-      WebView(ctx).apply {
-        layoutParams =
-          ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-          )
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.mediaPlaybackRequiresUserGesture = false
-        settings.loadWithOverviewMode = true
-        settings.useWideViewPort = true
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        webViewClient =
-          object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-              view: WebView?,
-              request: android.webkit.WebResourceRequest?,
-            ): Boolean {
-              val scheme = request?.url?.scheme?.lowercase()
-              return scheme != "http" && scheme != "https"
+  Box(modifier = modifier.background(Color.Black)) {
+    AndroidView(
+      modifier = Modifier.fillMaxSize(),
+      factory = { ctx ->
+        WebView(ctx).apply {
+          layoutParams =
+            ViewGroup.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT,
+              ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+          setBackgroundColor(android.graphics.Color.BLACK)
+          keepScreenOn = true
+          settings.javaScriptEnabled = true
+          settings.domStorageEnabled = true
+          settings.mediaPlaybackRequiresUserGesture = false
+          settings.loadWithOverviewMode = true
+          settings.useWideViewPort = true
+          settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+          webViewClient =
+            object : WebViewClient() {
+              override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: android.webkit.WebResourceRequest?,
+              ): Boolean {
+                val scheme = request?.url?.scheme?.lowercase()
+                return scheme != "http" && scheme != "https"
+              }
+
+              override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                super.onPageFinished(view, loadedUrl)
+                view?.let {
+                  injectWebFullscreenStyle(it, latestFullViewport, latestWebObjectFit)
+                  lastInjectedStyleKey = "$latestFullViewport#$latestWebObjectFit"
+                }
+              }
             }
+          webChromeClient =
+            object : WebChromeClient() {
+              override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                customViewCallback?.onCustomViewHidden()
+                view.keepScreenOn = true
+                customFullscreenView = view
+                customViewCallback = callback
+              }
+
+              override fun onHideCustomView() {
+                customFullscreenView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+              }
+            }
+          webViewRef = this
+          loadUrl(url)
+        }
+      },
+      update = { view ->
+        view.keepScreenOn = true
+        val tagKey = "$url#$lineId"
+        if (view.tag != tagKey) {
+          view.tag = tagKey
+          lastInjectedStyleKey = null
+          view.loadUrl(url)
+        }
+        val styleKey = "$isFullViewport#$webObjectFit"
+        if (lastInjectedStyleKey != styleKey) {
+          lastInjectedStyleKey = styleKey
+          injectWebFullscreenStyle(view, isFullViewport, webObjectFit)
+        }
+      },
+    )
+
+    val htmlCustomView = customFullscreenView
+    if (htmlCustomView != null) {
+      AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+          FrameLayout(ctx).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            keepScreenOn = true
+            (htmlCustomView.parent as? ViewGroup)?.removeView(htmlCustomView)
+            addView(
+              htmlCustomView,
+              FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+              ),
+            )
           }
-        webChromeClient = WebChromeClient()
-        webViewRef = this
-        loadUrl(url)
-      }
-    },
-    update = { view ->
-      val tagKey = "$url#$lineId"
-      if (view.tag != tagKey) {
-        view.tag = tagKey
-        view.loadUrl(url)
-      }
-    },
-  )
+        },
+        update = { container ->
+          container.keepScreenOn = true
+          if (htmlCustomView.parent !== container) {
+            (htmlCustomView.parent as? ViewGroup)?.removeView(htmlCustomView)
+            container.removeAllViews()
+            container.addView(
+              htmlCustomView,
+              FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+              ),
+            )
+          }
+        },
+      )
+    }
+  }
+}
+
+private fun injectWebFullscreenStyle(
+  webView: WebView,
+  isFullViewport: Boolean,
+  webObjectFit: String,
+) {
+  val js =
+    if (isFullViewport) {
+      """
+      (function() {
+        var styleId = 'cinema-fullscreen-style';
+        var s = document.getElementById(styleId);
+        if (!s) {
+          s = document.createElement('style');
+          s.id = styleId;
+          (document.head || document.documentElement).appendChild(s);
+        }
+        s.textContent =
+          'html, body { margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; overflow:hidden !important; background:#000 !important; }' +
+          '#player, .player, #player iframe, .player iframe, video { position:fixed !important; top:0 !important; left:0 !important; right:0 !important; bottom:0 !important; width:100vw !important; height:100vh !important; max-width:none !important; max-height:none !important; margin:0 !important; padding:0 !important; z-index:2147483647 !important; background:#000 !important; object-fit:${webObjectFit} !important; }';
+        document.querySelectorAll('video').forEach(function(v) {
+          v.style.objectFit = '${webObjectFit}';
+        });
+      })();
+      """.trimIndent()
+    } else {
+      """
+      (function() {
+        var s = document.getElementById('cinema-fullscreen-style');
+        if (s && s.parentNode) s.parentNode.removeChild(s);
+      })();
+      """.trimIndent()
+    }
+  webView.evaluateJavascript(js, null)
 }
 
 private tailrec fun Context.findActivity(): Activity? =

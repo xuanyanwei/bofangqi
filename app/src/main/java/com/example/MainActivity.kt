@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -191,11 +192,36 @@ fun CinemaPlayerApp(
     }
   }
 
-  // Handle orientation and immersive system bars for fullscreen
+  // Keep screen awake while video is playing, buffering, or in WebParser playback
+  val keepScreenOn = uiState.isPlaying || uiState.isBuffering || uiState.settings.useWebParser
+  DisposableEffect(activity, keepScreenOn) {
+    if (keepScreenOn) {
+      activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    onDispose {
+      activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+
+  // Handle orientation, display cutout expansion, and immersive system bars for fullscreen
   LaunchedEffect(isLandscapeFullscreen, isPageFullscreen, isInPipMode) {
     activity.requestedOrientation =
       if (isLandscapeFullscreen) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
       else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+    WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val lp = activity.window.attributes
+      lp.layoutInDisplayCutoutMode =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (isLandscapeFullscreen || isPageFullscreen)) {
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else {
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+      activity.window.attributes = lp
+    }
 
     val insetsController = WindowCompat.getInsetsController(activity.window, view)
     insetsController.systemBarsBehavior =
