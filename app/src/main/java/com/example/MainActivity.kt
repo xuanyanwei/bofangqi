@@ -128,11 +128,18 @@ fun CinemaPlayerApp(
       activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
   }
 
-  // Pause ExoPlayer if app goes fully to background (not in PiP mode)
+  // Save progress on pause/stop and pause ExoPlayer if app goes to background (not in PiP mode)
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_STOP && !activity.isInPictureInPictureMode) {
-        viewModel.exoPlayer.pause()
+      when (event) {
+        Lifecycle.Event.ON_PAUSE -> viewModel.saveCurrentProgressNow()
+        Lifecycle.Event.ON_STOP -> {
+          viewModel.saveCurrentProgressNow()
+          if (!activity.isInPictureInPictureMode) {
+            viewModel.exoPlayer.pause()
+          }
+        }
+        else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)

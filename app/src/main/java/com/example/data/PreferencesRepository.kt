@@ -14,7 +14,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.DanmakuItem
 import com.example.model.DanmakuMode
 import com.example.model.DanmakuSize
+import com.example.model.EpisodeItem
+import com.example.model.LastPlaybackSession
 import com.example.model.PlayerSettings
+import com.example.model.SourceFlag
+import com.example.model.VideoMedia
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -42,6 +46,7 @@ class PreferencesRepository(private val context: Context) {
     val SELECTED_LINE_ID = stringPreferencesKey("selected_line_id")
     val BLOCKED_WORDS = stringSetPreferencesKey("blocked_words")
     val SEARCH_HISTORY = stringPreferencesKey("search_history_json")
+    val LAST_SESSION_JSON = stringPreferencesKey("last_session_json")
   }
 
   val settingsFlow: Flow<PlayerSettings> =
@@ -192,6 +197,110 @@ class PreferencesRepository(private val context: Context) {
         }.getOrDefault(emptyList())
       val updated = (listOf(trimmed) + current.filter { it != trimmed }).take(10)
       prefs[Keys.SEARCH_HISTORY] = JSONArray(updated).toString()
+    }
+  }
+
+  suspend fun saveLastPlaybackSession(media: VideoMedia, episodeIndex: Int) {
+    val root =
+      JSONObject().apply {
+        put("episodeIndex", episodeIndex)
+        put("id", media.id)
+        put("title", media.title)
+        put("pageUrl", media.pageUrl)
+        put("danmakuId", media.danmakuId)
+        put("selectedSourceIndex", media.selectedSourceIndex)
+        put("viewerCount", media.viewerCount)
+        put(
+          "sources",
+          JSONArray().apply {
+            media.sources.forEach { src ->
+              put(
+                JSONObject().apply {
+                  put("id", src.id)
+                  put("name", src.name)
+                  put("episodes", episodesToJson(src.episodes))
+                }
+              )
+            }
+          },
+        )
+        put("episodes", episodesToJson(media.episodes))
+      }
+    context.cinemaDataStore.edit { prefs -> prefs[Keys.LAST_SESSION_JSON] = root.toString() }
+  }
+
+  suspend fun loadLastPlaybackSession(): LastPlaybackSession? {
+    val raw = context.cinemaDataStore.data.first()[Keys.LAST_SESSION_JSON] ?: return null
+    return runCatching {
+      val root = JSONObject(raw)
+      val episodes = jsonToEpisodes(root.getJSONArray("episodes"))
+      if (episodes.isEmpty()) return null
+      val sourcesArr = root.optJSONArray("sources")
+      val sources =
+        if (sourcesArr != null && sourcesArr.length() > 0) {
+          buildList {
+            for (i in 0 until sourcesArr.length()) {
+              val sObj = sourcesArr.getJSONObject(i)
+              val srcEps =
+                sObj.optJSONArray("episodes")?.let { jsonToEpisodes(it) } ?: emptyList()
+              add(
+                SourceFlag(
+                  id = sObj.getString("id"),
+                  name = sObj.getString("name"),
+                  episodes = srcEps,
+                )
+              )
+            }
+          }
+        } else {
+          listOf(SourceFlag("default", "默认源"))
+        }
+      val epIndex = root.optInt("episodeIndex", 0).coerceIn(0, episodes.lastIndex)
+      val selSourceIdx =
+        root.optInt("selectedSourceIndex", 0).coerceIn(0, sources.lastIndex)
+      val media =
+        VideoMedia(
+          id = root.getString("id"),
+          title = root.getString("title"),
+          pageUrl = root.optString("pageUrl", ""),
+          danmakuId = root.optString("danmakuId", root.getString("id")),
+          sources = sources,
+          selectedSourceIndex = selSourceIdx,
+          episodes = episodes,
+          viewerCount = root.optInt("viewerCount", 33),
+        )
+      LastPlaybackSession(media = media, episodeIndex = epIndex)
+    }.getOrNull()
+  }
+
+  private fun episodesToJson(episodes: List<EpisodeItem>): JSONArray {
+    return JSONArray().apply {
+      episodes.forEach { ep ->
+        put(
+          JSONObject().apply {
+            put("index", ep.index)
+            put("title", ep.title)
+            put("streamUrl", ep.streamUrl)
+            put("webPlayUrl", ep.webPlayUrl)
+          }
+        )
+      }
+    }
+  }
+
+  private fun jsonToEpisodes(arr: JSONArray): List<EpisodeItem> {
+    return buildList {
+      for (i in 0 until arr.length()) {
+        val obj = arr.getJSONObject(i)
+        add(
+          EpisodeItem(
+            index = obj.optInt("index", i),
+            title = obj.optString("title", "第${(i + 1).toString().padStart(2, '0')}集"),
+            streamUrl = obj.optString("streamUrl", ""),
+            webPlayUrl = obj.optString("webPlayUrl", ""),
+          )
+        )
+      }
     }
   }
 }

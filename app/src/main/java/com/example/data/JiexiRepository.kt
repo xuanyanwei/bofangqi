@@ -425,6 +425,44 @@ class JiexiRepository {
     }.getOrDefault("")
   }
 
+  suspend fun probeStreamPlayable(url: String): Boolean =
+    withContext(Dispatchers.IO) {
+      if (url.isBlank()) return@withContext false
+      val probeClient =
+        client
+          .newBuilder()
+          .connectTimeout(5, TimeUnit.SECONDS)
+          .readTimeout(5, TimeUnit.SECONDS)
+          .build()
+      runCatching {
+        val request =
+          Request.Builder()
+            .url(url)
+            .header("User-Agent", MOBILE_UA)
+            .header("Range", "bytes=0-1024")
+            .build()
+        probeClient.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) return@use false
+          val contentType = response.header("Content-Type").orEmpty().lowercase()
+          if (contentType.contains("text/html")) return@use false
+          val snippet =
+            response.body?.source()?.let { src ->
+              src.request(512)
+              src.buffer.clone().readUtf8()
+            }.orEmpty().trimStart()
+          if (snippet.startsWith("<!DOCTYPE", ignoreCase = true) ||
+            snippet.startsWith("<html", ignoreCase = true)
+          ) {
+            return@use false
+          }
+          if (url.contains(".m3u8", ignoreCase = true)) {
+            return@use snippet.contains("#EXTM3U")
+          }
+          true
+        }
+      }.getOrDefault(false)
+    }
+
   companion object {
     private const val MOBILE_UA =
       "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"

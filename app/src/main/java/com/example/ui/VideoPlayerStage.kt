@@ -592,14 +592,20 @@ fun VideoPlayerStage(
           }
 
           Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onEnterPip, modifier = Modifier.minimumInteractiveComponentSize()) {
-              Icon(Icons.Default.PictureInPictureAlt, contentDescription = "画中画", tint = Color.White)
+            IconButton(onClick = onEnterPip, modifier = Modifier.size(48.dp)) {
+              Icon(
+                Icons.Default.PictureInPictureAlt,
+                contentDescription = "画中画",
+                tint = Color.White,
+                modifier = Modifier.size(21.dp),
+              )
             }
-            IconButton(onClick = onToggleFullscreen, modifier = Modifier.minimumInteractiveComponentSize()) {
+            IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(48.dp)) {
               Icon(
                 if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                 contentDescription = if (isFullscreen) "退出全屏" else "全屏",
                 tint = Color.White,
+                modifier = Modifier.size(26.dp),
               )
             }
           }
@@ -639,40 +645,62 @@ fun VideoPlayerStage(
             }
           }
 
-          // SeekBar with buffered progress indicator
-          Box(modifier = Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.Center) {
-            Canvas(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(3.dp)) {
-              drawLine(
-                color = Color.White.copy(alpha = 0.24f),
-                start = Offset(0f, size.height / 2f),
-                end = Offset(size.width, size.height / 2f),
-                strokeWidth = size.height,
-              )
-              drawLine(
-                color = Color.White.copy(alpha = 0.52f),
-                start = Offset(0f, size.height / 2f),
-                end = Offset(size.width * bufferedFraction, size.height / 2f),
-                strokeWidth = size.height,
+          // SeekBar with buffered progress indicator (flanked by timecode in compact portrait)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            if (!isFullscreen && !isPageFullscreen) {
+              Text(
+                text = formatTimeMs(displayPosMs),
+                color = Color.White.copy(alpha = 0.9f),
+                style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
+                maxLines = 1,
               )
             }
-            Slider(
-              value = displayFraction,
-              onValueChange = { frac ->
-                isSeeking = true
-                seekFraction = frac
-              },
-              onValueChangeFinished = {
-                onSeekTo((seekFraction * dur).toLong())
-                isSeeking = false
-              },
-              colors =
-                SliderDefaults.colors(
-                  thumbColor = CinemaCyan,
-                  activeTrackColor = CinemaCyan,
-                  inactiveTrackColor = Color.Transparent,
-                ),
-              modifier = Modifier.fillMaxWidth().testTag("slider_seekbar"),
-            )
+            Box(modifier = Modifier.weight(1f).height(28.dp), contentAlignment = Alignment.Center) {
+              Canvas(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(3.dp)) {
+                drawLine(
+                  color = Color.White.copy(alpha = 0.24f),
+                  start = Offset(0f, size.height / 2f),
+                  end = Offset(size.width, size.height / 2f),
+                  strokeWidth = size.height,
+                )
+                drawLine(
+                  color = Color.White.copy(alpha = 0.52f),
+                  start = Offset(0f, size.height / 2f),
+                  end = Offset(size.width * bufferedFraction, size.height / 2f),
+                  strokeWidth = size.height,
+                )
+              }
+              Slider(
+                value = displayFraction,
+                onValueChange = { frac ->
+                  isSeeking = true
+                  seekFraction = frac
+                },
+                onValueChangeFinished = {
+                  onSeekTo((seekFraction * dur).toLong())
+                  isSeeking = false
+                },
+                colors =
+                  SliderDefaults.colors(
+                    thumbColor = CinemaCyan,
+                    activeTrackColor = CinemaCyan,
+                    inactiveTrackColor = Color.Transparent,
+                  ),
+                modifier = Modifier.fillMaxWidth().testTag("slider_seekbar"),
+              )
+            }
+            if (!isFullscreen && !isPageFullscreen) {
+              Text(
+                text = formatTimeMs(uiState.durationMs),
+                color = Color.White.copy(alpha = 0.9f),
+                style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
+                maxLines = 1,
+              )
+            }
           }
 
           Row(
@@ -731,12 +759,14 @@ fun VideoPlayerStage(
               )
             }
 
-            Text(
-              text = "${formatTimeMs(displayPosMs)} / ${formatTimeMs(uiState.durationMs)}",
-              color = Color.White.copy(alpha = 0.9f),
-              style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
-              maxLines = 1,
-            )
+            if (isFullscreen || isPageFullscreen) {
+              Text(
+                text = "${formatTimeMs(displayPosMs)} / ${formatTimeMs(uiState.durationMs)}",
+                color = Color.White.copy(alpha = 0.9f),
+                style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
+                maxLines = 1,
+              )
+            }
 
             // Fullscreen inline danmaku composer
             if (isFullscreen || isPageFullscreen) {
@@ -831,24 +861,23 @@ fun VideoPlayerStage(
               }
             }
 
-            // Danmaku show/hide toggle
+            // Landscape Fullscreen (swapped with danmaku toggle, matched visual size with page fullscreen)
             IconButton(
-              onClick = onToggleDanmaku,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_toggle_danmaku"),
+              onClick = onToggleFullscreen,
+              modifier = Modifier.size(48.dp).testTag("btn_landscape_fullscreen"),
             ) {
               Icon(
-                imageVector =
-                  if (uiState.settings.danmakuEnabled) Icons.Default.Subtitles
-                  else Icons.Default.SubtitlesOff,
-                contentDescription = if (uiState.settings.danmakuEnabled) "关闭弹幕" else "开启弹幕",
-                tint = if (uiState.settings.danmakuEnabled) CinemaCyan else Color.White.copy(alpha = 0.6f),
+                imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                contentDescription = if (isFullscreen) "退出全屏" else "全屏",
+                tint = Color.White,
+                modifier = Modifier.size(26.dp),
               )
             }
 
             if (isFullscreen || isPageFullscreen) {
               IconButton(
                 onClick = onOpenDanmakuSettingsSheet,
-                modifier = Modifier.minimumInteractiveComponentSize(),
+                modifier = Modifier.size(48.dp),
               ) {
                 Box(
                   modifier = Modifier.size(22.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)),
@@ -862,38 +891,43 @@ fun VideoPlayerStage(
             // Picture-in-Picture
             IconButton(
               onClick = onEnterPip,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_enter_pip"),
+              modifier = Modifier.size(48.dp).testTag("btn_enter_pip"),
             ) {
               Icon(
                 Icons.Default.PictureInPictureAlt,
                 contentDescription = "画中画",
                 tint = Color.White,
+                modifier = Modifier.size(21.dp),
               )
             }
 
-            // Page Fullscreen
+            // Page Fullscreen (same 48dp touch size & matching ~15dp visual frame as Fullscreen)
             if (!isFullscreen) {
               IconButton(
                 onClick = onTogglePageFullscreen,
-                modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_page_fullscreen"),
+                modifier = Modifier.size(48.dp).testTag("btn_page_fullscreen"),
               ) {
                 Icon(
                   Icons.Default.CropFree,
                   contentDescription = if (isPageFullscreen) "退出页面全屏" else "页面全屏",
                   tint = if (isPageFullscreen) CinemaCyan else Color.White,
+                  modifier = Modifier.size(20.dp),
                 )
               }
             }
 
-            // Landscape Fullscreen
+            // Danmaku show/hide toggle (swapped to rightmost slot)
             IconButton(
-              onClick = onToggleFullscreen,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_landscape_fullscreen"),
+              onClick = onToggleDanmaku,
+              modifier = Modifier.size(48.dp).testTag("btn_toggle_danmaku"),
             ) {
               Icon(
-                imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                contentDescription = if (isFullscreen) "退出全屏" else "全屏",
-                tint = Color.White,
+                imageVector =
+                  if (uiState.settings.danmakuEnabled) Icons.Default.Subtitles
+                  else Icons.Default.SubtitlesOff,
+                contentDescription = if (uiState.settings.danmakuEnabled) "关闭弹幕" else "开启弹幕",
+                tint = if (uiState.settings.danmakuEnabled) CinemaCyan else Color.White.copy(alpha = 0.6f),
+                modifier = Modifier.size(22.dp),
               )
             }
           }
@@ -964,7 +998,16 @@ private fun WebParserVideoView(
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        webViewClient = WebViewClient()
+        webViewClient =
+          object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+              view: WebView?,
+              request: android.webkit.WebResourceRequest?,
+            ): Boolean {
+              val scheme = request?.url?.scheme?.lowercase()
+              return scheme != "http" && scheme != "https"
+            }
+          }
         webChromeClient = WebChromeClient()
         webViewRef = this
         loadUrl(url)

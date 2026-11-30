@@ -111,3 +111,8 @@ data class SearchResultItem(
   val vodId: String = "",
   val flagIndex: String = "0",
 )
+
+data class LastPlaybackSession(
+  val media: VideoMedia,
+  val episodeIndex: Int,
+)

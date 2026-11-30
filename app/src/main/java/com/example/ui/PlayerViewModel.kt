@@ -113,6 +113,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   private var outroTriggeredForCurrentEp = false
   private var lastSavedProgressMs = 0L
   private var autocompleteJob: kotlinx.coroutines.Job? = null
+  private var streamPrepareJob: kotlinx.coroutines.Job? = null
+  private var autoFallbackWebActive = false
 
   private val playerListener =
     object : Player.Listener {
@@ -155,11 +157,25 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
       }
 
       override fun onPlayerError(error: PlaybackException) {
-        _uiState.update {
-          it.copy(
-            isBuffering = false,
-            playerError = "播放加载失败：${error.localizedMessage ?: "请尝试切换解析线路或开启网页解析"}",
-          )
+        val currentEp = _uiState.value.currentEpisode
+        if (currentEp.webPlayUrl.isNotBlank()) {
+          autoFallbackWebActive = true
+          exoPlayer.stop()
+          _uiState.update {
+            it.copy(
+              isBuffering = false,
+              playerError = null,
+              settings = it.settings.copy(useWebParser = true),
+            )
+          }
+          showStatus("原生流加载异常，已自动切换至网页解析播放")
+        } else {
+          _uiState.update {
+            it.copy(
+              isBuffering = false,
+              playerError = "播放加载失败：${error.localizedMessage ?: "请尝试切换解析线路或开启网页解析"}",
+            )
+          }
         }
       }
     }
@@ -178,8 +194,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
       applySettingsToPlayer(initialSettings)
 
       prefsRepo.settingsFlow.collect { settings ->
-        _uiState.update { it.copy(settings = settings) }
-        applySettingsToPlayer(settings)
+        val effective =
+          if (autoFallbackWebActive) settings.copy(useWebParser = true) else settings
+        _uiState.update { it.copy(settings = effective) }
+        applySettingsToPlayer(effective)
       }
     }
     viewModelScope.launch {
@@ -201,10 +219,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
   private fun startInitialPlayback() {
     viewModelScope.launch {
-      val media = _uiState.value.media
-      val progressMap = prefsRepo.getAllEpisodeProgress(media.id, media.episodes.size)
-      _uiState.update { it.copy(episodeProgressMap = progressMap) }
-      selectEpisode(0, autoPlay = true)
+      val lastSession = prefsRepo.loadLastPlaybackSession()
+      if (lastSession != null) {
+        val media = lastSession.media
+        val progressMap = prefsRepo.getAllEpisodeProgress(media.id, media.episodes.size)
+        val epIndex = lastSession.episodeIndex.coerceIn(0, media.episodes.lastIndex)
+        val savedPos = progressMap[epIndex] ?: 0L
+        _uiState.update { it.copy(media = media, episodeProgressMap = progressMap) }
+        selectEpisode(
+          index = epIndex,
+          autoPlay = true,
+          initialSeekMs = savedPos.takeIf { it > 3_000L },
+        )
+        if (savedPos > 3_000L) {
+          val epTitle = media.episodes[epIndex].title
+          showStatus("已恢复上次播放：《${media.title}》$epTitle (${formatTimeMs(savedPos)})")
+        }
+      } else {
+        val media = _uiState.value.media
+        val progressMap = prefsRepo.getAllEpisodeProgress(media.id, media.episodes.size)
+        _uiState.update { it.copy(episodeProgressMap = progressMap) }
+        selectEpisode(0, autoPlay = true)
+      }
     }
   }
 
@@ -269,49 +305,90 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun selectEpisode(index: Int, autoPlay: Boolean = true) {
+  fun selectEpisode(index: Int, autoPlay: Boolean = true, initialSeekMs: Long? = null) {
     val state = _uiState.value
     val episode = state.media.episodes.getOrNull(index) ?: return
 
-    introSkippedForCurrentEp = false
+    streamPrepareJob?.cancel()
+    autoFallbackWebActive = false
+    introSkippedForCurrentEp = initialSeekMs != null
     outroTriggeredForCurrentEp = false
-    lastSavedProgressMs = 0L
+    lastSavedProgressMs = initialSeekMs ?: 0L
 
     _uiState.update {
       it.copy(
         currentEpisodeIndex = index,
         playerError = null,
-        currentPositionMs = 0L,
+        currentPositionMs = initialSeekMs ?: 0L,
         durationMs = 0L,
         isBuffering = !it.settings.useWebParser,
         memoryResumePositionMs = null,
       )
     }
 
-    viewModelScope.launch {
-      loadDanmakuForCurrentEpisode(state.media.danmakuId, index)
-      val savedPos = prefsRepo.getEpisodeProgress(state.media.id, index)
-      if (savedPos > 10_000L) {
-        _uiState.update { it.copy(memoryResumePositionMs = savedPos) }
-      }
-    }
+    streamPrepareJob =
+      viewModelScope.launch {
+        prefsRepo.saveLastPlaybackSession(state.media, index)
+        loadDanmakuForCurrentEpisode(state.media.danmakuId, index)
+        if (initialSeekMs == null) {
+          val savedPos = prefsRepo.getEpisodeProgress(state.media.id, index)
+          if (savedPos > 10_000L) {
+            _uiState.update { it.copy(memoryResumePositionMs = savedPos) }
+          }
+        }
 
-    if (episode.streamUrl.isBlank()) {
-      // If searched video has no extracted direct stream URL, switch to WebView parser automatically
-      updateSettings { it.copy(useWebParser = true) }
-      exoPlayer.stop()
-      return
-    }
+        if (episode.streamUrl.isBlank()) {
+          autoFallbackWebActive = true
+          exoPlayer.stop()
+          _uiState.update {
+            it.copy(
+              isBuffering = false,
+              settings = it.settings.copy(useWebParser = true),
+            )
+          }
+          return@launch
+        }
 
-    if (!_uiState.value.settings.useWebParser) {
-      val itemBuilder = MediaItem.Builder().setUri(Uri.parse(episode.streamUrl))
-      if (episode.streamUrl.contains(".m3u8", ignoreCase = true)) {
-        itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        if (_uiState.value.settings.useWebParser) {
+          return@launch
+        }
+
+        val playable = jiexiRepo.probeStreamPlayable(episode.streamUrl)
+        if (!playable) {
+          if (episode.webPlayUrl.isNotBlank()) {
+            autoFallbackWebActive = true
+            exoPlayer.stop()
+            _uiState.update {
+              it.copy(
+                isBuffering = false,
+                playerError = null,
+                settings = it.settings.copy(useWebParser = true),
+              )
+            }
+            showStatus("直连HLS暂不可用，已自动切换至网页解析播放")
+          } else {
+            _uiState.update {
+              it.copy(
+                isBuffering = false,
+                playerError = "直连视频地址无法访问，请检查链接或切换解析线路",
+              )
+            }
+          }
+          return@launch
+        }
+
+        val itemBuilder = MediaItem.Builder().setUri(Uri.parse(episode.streamUrl))
+        if (episode.streamUrl.contains(".m3u8", ignoreCase = true)) {
+          itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        if (initialSeekMs != null && initialSeekMs > 0L) {
+          exoPlayer.setMediaItem(itemBuilder.build(), initialSeekMs)
+        } else {
+          exoPlayer.setMediaItem(itemBuilder.build())
+        }
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = autoPlay
       }
-      exoPlayer.setMediaItem(itemBuilder.build())
-      exoPlayer.prepare()
-      exoPlayer.playWhenReady = autoPlay
-    }
   }
 
   private suspend fun loadDanmakuForCurrentEpisode(danmakuId: String, episodeIndex: Int) {
@@ -336,6 +413,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   fun togglePlayPause() {
     if (exoPlayer.isPlaying) {
       exoPlayer.pause()
+      saveCurrentProgressNow()
     } else {
       if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
         exoPlayer.prepare()
@@ -431,13 +509,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
       showStatus("当前搜索剧集暂无直连HLS地址，保持网页解析内核")
       return
     }
+    autoFallbackWebActive = false
     updateSettings { it.copy(useWebParser = useWeb) }
     if (useWeb) {
       exoPlayer.pause()
       showStatus("已切换至网页解析内核 (${_uiState.value.currentLine.name})")
     } else {
       selectEpisode(_uiState.value.currentEpisodeIndex, autoPlay = true)
-      showStatus("已切换至原生 HLS 播放器")
     }
   }
 
@@ -664,6 +742,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(settings = updated) }
     applySettingsToPlayer(updated)
     viewModelScope.launch { prefsRepo.saveSettings(updated) }
+  }
+
+  fun saveCurrentProgressNow() {
+    val state = _uiState.value
+    val pos =
+      if (!state.settings.useWebParser) exoPlayer.currentPosition.coerceAtLeast(state.currentPositionMs)
+      else state.currentPositionMs
+    lastSavedProgressMs = pos
+    viewModelScope.launch {
+      prefsRepo.saveLastPlaybackSession(state.media, state.currentEpisodeIndex)
+      if (pos > 0L) {
+        prefsRepo.saveEpisodeProgress(state.media.id, state.currentEpisodeIndex, pos)
+        _uiState.update { s ->
+          s.copy(episodeProgressMap = s.episodeProgressMap + (s.currentEpisodeIndex to pos))
+        }
+      }
+    }
   }
 
   override fun onCleared() {
