@@ -28,13 +28,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.Subtitles
@@ -289,7 +289,7 @@ fun DanmakuSendBar(
         modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_danmaku_rules"),
       ) {
         Icon(
-          Icons.Outlined.HelpOutline,
+          Icons.AutoMirrored.Outlined.HelpOutline,
           contentDescription = stringResource(R.string.danmaku_rules_title),
           tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
