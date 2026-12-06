@@ -72,9 +72,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ui.DanmakuRulesDialog
-import com.example.ui.DanmakuSendBar
-import com.example.ui.DanmakuSettingsSheet
 import com.example.ui.LowerContentTabs
 import com.example.ui.ParsingLinesSheet
 import com.example.ui.PlayerSettingsSheet
@@ -117,11 +114,9 @@ fun CinemaPlayerApp(
   var isInPipMode by remember { mutableStateOf(false) }
   var videoBounds by remember { mutableStateOf(Rect()) }
 
-  var showDanmakuSettings by remember { mutableStateOf(false) }
   var showPlayerSettings by remember { mutableStateOf(false) }
   var showParsingLines by remember { mutableStateOf(false) }
   var showVideoInfo by remember { mutableStateOf(false) }
-  var showDanmakuRules by remember { mutableStateOf(false) }
   var showFullscreenEpisodes by remember { mutableStateOf(false) }
 
   val pipSupported = remember(activity) {
@@ -283,14 +278,11 @@ fun CinemaPlayerApp(
           onSeekBy = viewModel::seekBy,
           onChangeVolume = viewModel::setVolume,
           onSelectSpeed = viewModel::setSpeed,
-          onToggleDanmaku = viewModel::toggleDanmakuEnabled,
-          onSendDanmaku = viewModel::sendDanmaku,
+          onCycleFillMode = viewModel::cycleFullscreenFillMode,
           onResumeMemory = viewModel::resumeFromMemory,
           onDismissMemory = viewModel::dismissMemoryPrompt,
           onToggleWebParser = viewModel::setUseWebParser,
-          onOpenLinesSheet = { showParsingLines = true },
           onOpenSettingsSheet = { showPlayerSettings = true },
-          onOpenDanmakuSettingsSheet = { showDanmakuSettings = true },
           onOpenVideoInfo = { showVideoInfo = true },
           onOpenFullscreenDrawer = { showFullscreenEpisodes = true },
           onEnterPip = enterPipAction,
@@ -332,14 +324,11 @@ fun CinemaPlayerApp(
               onSeekBy = viewModel::seekBy,
               onChangeVolume = viewModel::setVolume,
               onSelectSpeed = viewModel::setSpeed,
-              onToggleDanmaku = viewModel::toggleDanmakuEnabled,
-              onSendDanmaku = viewModel::sendDanmaku,
+              onCycleFillMode = viewModel::cycleFullscreenFillMode,
               onResumeMemory = viewModel::resumeFromMemory,
               onDismissMemory = viewModel::dismissMemoryPrompt,
               onToggleWebParser = viewModel::setUseWebParser,
-              onOpenLinesSheet = { showParsingLines = true },
               onOpenSettingsSheet = { showPlayerSettings = true },
-              onOpenDanmakuSettingsSheet = { showDanmakuSettings = true },
               onOpenVideoInfo = { showVideoInfo = true },
               onOpenFullscreenDrawer = null,
               onEnterPip = enterPipAction,
@@ -348,15 +337,6 @@ fun CinemaPlayerApp(
               onBackClick = { activity.moveTaskToBack(true) },
               onClearStatus = viewModel::clearStatus,
               modifier = playerModifierBase.fillMaxWidth().aspectRatio(16f / 9f),
-            )
-
-            DanmakuSendBar(
-              danmakuEnabled = uiState.settings.danmakuEnabled,
-              composeColorArgb = uiState.settings.composeColorArgb,
-              onSendDanmaku = viewModel::sendDanmaku,
-              onOpenDanmakuSettings = { showDanmakuSettings = true },
-              onOpenDanmakuRules = { showDanmakuRules = true },
-              onToggleDanmaku = viewModel::toggleDanmakuEnabled,
             )
 
             VideoHeaderCard(
@@ -376,10 +356,6 @@ fun CinemaPlayerApp(
               uiState = uiState,
               onSelectEpisode = { viewModel.selectEpisode(it, autoPlay = true) },
               onSelectSource = viewModel::selectSourceFlag,
-              onSeekTo = viewModel::seekTo,
-              onReportDanmaku = viewModel::reportAndHideDanmaku,
-              onSelectLine = viewModel::selectParsingLine,
-              onToggleWebParser = viewModel::setUseWebParser,
               onUpdateSearchQuery = viewModel::updateSearchQuery,
               onExecuteSearch = viewModel::executeSearch,
               onOpenSearchResult = viewModel::openSearchResult,
@@ -401,14 +377,11 @@ fun CinemaPlayerApp(
             onSeekBy = viewModel::seekBy,
             onChangeVolume = viewModel::setVolume,
             onSelectSpeed = viewModel::setSpeed,
-            onToggleDanmaku = viewModel::toggleDanmakuEnabled,
-            onSendDanmaku = viewModel::sendDanmaku,
+            onCycleFillMode = viewModel::cycleFullscreenFillMode,
             onResumeMemory = viewModel::resumeFromMemory,
             onDismissMemory = viewModel::dismissMemoryPrompt,
             onToggleWebParser = viewModel::setUseWebParser,
-            onOpenLinesSheet = { showParsingLines = true },
             onOpenSettingsSheet = { showPlayerSettings = true },
-            onOpenDanmakuSettingsSheet = { showDanmakuSettings = true },
             onOpenVideoInfo = { showVideoInfo = true },
             onOpenFullscreenDrawer = null,
             onEnterPip = enterPipAction,
@@ -417,18 +390,6 @@ fun CinemaPlayerApp(
             onBackClick = { activity.moveTaskToBack(true) },
             onClearStatus = viewModel::clearStatus,
             modifier = playerModifierBase.fillMaxWidth().aspectRatio(16f / 9f),
-          )
-
-          Spacer(Modifier.height(8.dp))
-
-          DanmakuSendBar(
-            danmakuEnabled = uiState.settings.danmakuEnabled,
-            composeColorArgb = uiState.settings.composeColorArgb,
-            onSendDanmaku = viewModel::sendDanmaku,
-            onOpenDanmakuSettings = { showDanmakuSettings = true },
-            onOpenDanmakuRules = { showDanmakuRules = true },
-            onToggleDanmaku = viewModel::toggleDanmakuEnabled,
-            modifier = Modifier.padding(horizontal = 12.dp),
           )
 
           Spacer(Modifier.height(8.dp))
@@ -447,10 +408,6 @@ fun CinemaPlayerApp(
             uiState = uiState,
             onSelectEpisode = { viewModel.selectEpisode(it, autoPlay = true) },
             onSelectSource = viewModel::selectSourceFlag,
-            onSeekTo = viewModel::seekTo,
-            onReportDanmaku = viewModel::reportAndHideDanmaku,
-            onSelectLine = viewModel::selectParsingLine,
-            onToggleWebParser = viewModel::setUseWebParser,
             onUpdateSearchQuery = viewModel::updateSearchQuery,
             onExecuteSearch = viewModel::executeSearch,
             onOpenSearchResult = viewModel::openSearchResult,
@@ -462,18 +419,6 @@ fun CinemaPlayerApp(
   }
 
   // Sheets & Dialogs
-  if (showDanmakuSettings) {
-    DanmakuSettingsSheet(
-      settings = uiState.settings,
-      onDismiss = { showDanmakuSettings = false },
-      onToggleUnlimited = viewModel::setDanmakuUnlimited,
-      onChangeOpacity = viewModel::setDanmakuOpacity,
-      onSelectMode = viewModel::setComposeMode,
-      onSelectSize = viewModel::setComposeSize,
-      onSelectColor = viewModel::setComposeColor,
-    )
-  }
-
   if (showPlayerSettings) {
     PlayerSettingsSheet(
       settings = uiState.settings,
@@ -500,15 +445,8 @@ fun CinemaPlayerApp(
   if (showVideoInfo) {
     VideoInfoDialog(
       stats = uiState.technicalStats,
-      blockedWords = uiState.blockedWords,
-      onAddBlockedWord = viewModel::addBlockedWord,
-      onRemoveBlockedWord = viewModel::removeBlockedWord,
       onDismiss = { showVideoInfo = false },
     )
-  }
-
-  if (showDanmakuRules) {
-    DanmakuRulesDialog(onDismiss = { showDanmakuRules = false })
   }
 
   if (showFullscreenEpisodes) {

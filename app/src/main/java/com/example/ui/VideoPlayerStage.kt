@@ -38,15 +38,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
@@ -60,10 +55,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.SubtitlesOff
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
@@ -95,13 +87,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +101,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.model.PlaybackSpeedOptions
+import com.example.model.VideoFillMode
 import com.example.ui.theme.CinemaCyan
 import com.example.ui.theme.DanmakuPink
 import com.example.ui.theme.MonoFontFamily
@@ -135,14 +126,11 @@ fun VideoPlayerStage(
   onSeekBy: (Long) -> Unit,
   onChangeVolume: (Float) -> Unit,
   onSelectSpeed: (Float) -> Unit,
-  onToggleDanmaku: () -> Unit,
-  onSendDanmaku: (String) -> Unit,
+  onCycleFillMode: () -> Unit,
   onResumeMemory: () -> Unit,
   onDismissMemory: () -> Unit,
   onToggleWebParser: (Boolean) -> Unit,
-  onOpenLinesSheet: () -> Unit,
   onOpenSettingsSheet: () -> Unit,
-  onOpenDanmakuSettingsSheet: () -> Unit,
   onOpenVideoInfo: () -> Unit,
   onOpenFullscreenDrawer: (() -> Unit)?,
   onEnterPip: () -> Unit,
@@ -161,14 +149,10 @@ fun VideoPlayerStage(
   var gestureHudText by remember { mutableStateOf<String?>(null) }
   var showSpeedMenu by remember { mutableStateOf(false) }
   var showVolumeSlider by remember { mutableStateOf(false) }
-  var fullscreenDanmakuDraft by remember { mutableStateOf("") }
   var clockText by remember { mutableStateOf("00:00:00") }
 
   val isAnyFullscreen = (isFullscreen || isPageFullscreen) && !isInPipMode
-  var fillMode by remember { mutableStateOf(VideoFillMode.FIT) }
-  LaunchedEffect(isAnyFullscreen) {
-    fillMode = if (isAnyFullscreen) VideoFillMode.ZOOM else VideoFillMode.FIT
-  }
+  val fillMode = if (isAnyFullscreen) uiState.settings.fullscreenFillMode else VideoFillMode.FIT
 
   // Live clock in top bar (#stats equivalent)
   LaunchedEffect(Unit) {
@@ -218,22 +202,8 @@ fun VideoPlayerStage(
     } else {
       ExoPlayerSurfaceView(
         exoPlayer = exoPlayer,
-        resizeMode = fillMode.resizeMode,
+        resizeMode = fillMode.toExoResizeMode(),
         keepScreenOn = uiState.isPlaying || uiState.isBuffering,
-        modifier = Modifier.fillMaxSize(),
-      )
-    }
-
-    // 2. Danmaku Overlay
-    if (!uiState.settings.useWebParser) {
-      DanmakuOverlay(
-        danmakuList = uiState.danmakuList,
-        currentPositionMs = uiState.currentPositionMs,
-        isPlaying = uiState.isPlaying,
-        enabled = uiState.settings.danmakuEnabled,
-        opacity = uiState.settings.danmakuOpacity,
-        unlimited = uiState.settings.danmakuUnlimited,
-        playbackSpeed = uiState.settings.speed,
         modifier = Modifier.fillMaxSize(),
       )
     }
@@ -342,13 +312,6 @@ fun VideoPlayerStage(
               modifier = Modifier.testTag("btn_error_switch_web"),
             ) {
               Text("网页解析")
-            }
-            OutlinedButton(
-              onClick = onOpenLinesSheet,
-              colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-              modifier = Modifier.testTag("btn_error_switch_line"),
-            ) {
-              Text("换线")
             }
             Button(
               onClick = { onTogglePlayPause() },
@@ -518,26 +481,9 @@ fun VideoPlayerStage(
           }
         }
 
-        // Quick Line Switch chip
-        Surface(
-          onClick = onOpenLinesSheet,
-          color = Color.White.copy(alpha = 0.14f),
-          shape = RoundedCornerShape(16.dp),
-          modifier = Modifier.padding(end = 4.dp).testTag("btn_player_line"),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(Icons.Default.Router, contentDescription = null, tint = CinemaCyan, modifier = Modifier.size(14.dp))
-            Text("线路", color = Color.White, style = MaterialTheme.typography.labelSmall)
-          }
-        }
-
         if (isAnyFullscreen) {
           Surface(
-            onClick = { fillMode = fillMode.next() },
+            onClick = onCycleFillMode,
             color = Color.White.copy(alpha = 0.14f),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.padding(end = 4.dp).testTag("btn_video_fill_mode"),
@@ -845,61 +791,7 @@ fun VideoPlayerStage(
               )
             }
 
-            // Fullscreen inline danmaku composer
-            if (isFullscreen || isPageFullscreen) {
-              Spacer(Modifier.width(10.dp))
-              Row(
-                modifier =
-                  Modifier.weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(Color.White.copy(alpha = 0.16f))
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                  if (fullscreenDanmakuDraft.isEmpty()) {
-                    Text(
-                      "发个弹幕见证当下...",
-                      color = Color.White.copy(alpha = 0.6f),
-                      style = MaterialTheme.typography.bodySmall,
-                    )
-                  }
-                  BasicTextField(
-                    value = fullscreenDanmakuDraft,
-                    onValueChange = { if (it.length <= 30) fullscreenDanmakuDraft = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                    cursorBrush = SolidColor(CinemaCyan),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions =
-                      KeyboardActions(
-                        onSend = {
-                          onSendDanmaku(fullscreenDanmakuDraft)
-                          fullscreenDanmakuDraft = ""
-                        }
-                      ),
-                    modifier = Modifier.fillMaxWidth().testTag("input_fullscreen_danmaku"),
-                  )
-                }
-                IconButton(
-                  onClick = {
-                    onSendDanmaku(fullscreenDanmakuDraft)
-                    fullscreenDanmakuDraft = ""
-                  },
-                  modifier = Modifier.size(28.dp).testTag("btn_fullscreen_send_danmaku"),
-                ) {
-                  Icon(
-                    Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "发送弹幕",
-                    tint = CinemaCyan,
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-              }
-            } else {
-              Spacer(Modifier.weight(1f))
-            }
+            Spacer(Modifier.weight(1f))
 
             // Speed menu
             Box {
@@ -938,7 +830,7 @@ fun VideoPlayerStage(
               }
             }
 
-            // Landscape Fullscreen (swapped with danmaku toggle, matched visual size with page fullscreen)
+            // Landscape Fullscreen
             IconButton(
               onClick = onToggleFullscreen,
               modifier = Modifier.size(48.dp).testTag("btn_landscape_fullscreen"),
@@ -949,20 +841,6 @@ fun VideoPlayerStage(
                 tint = Color.White,
                 modifier = Modifier.size(26.dp),
               )
-            }
-
-            if (isFullscreen || isPageFullscreen) {
-              IconButton(
-                onClick = onOpenDanmakuSettingsSheet,
-                modifier = Modifier.size(48.dp),
-              ) {
-                Box(
-                  modifier = Modifier.size(22.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text("弹", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                }
-              }
             }
 
             // Picture-in-Picture
@@ -978,7 +856,7 @@ fun VideoPlayerStage(
               )
             }
 
-            // Page Fullscreen (same 48dp touch size & matching ~15dp visual frame as Fullscreen)
+            // Page Fullscreen
             if (!isFullscreen) {
               IconButton(
                 onClick = onTogglePageFullscreen,
@@ -992,21 +870,6 @@ fun VideoPlayerStage(
                 )
               }
             }
-
-            // Danmaku show/hide toggle (swapped to rightmost slot)
-            IconButton(
-              onClick = onToggleDanmaku,
-              modifier = Modifier.size(48.dp).testTag("btn_toggle_danmaku"),
-            ) {
-              Icon(
-                imageVector =
-                  if (uiState.settings.danmakuEnabled) Icons.Default.Subtitles
-                  else Icons.Default.SubtitlesOff,
-                contentDescription = if (uiState.settings.danmakuEnabled) "关闭弹幕" else "开启弹幕",
-                tint = if (uiState.settings.danmakuEnabled) CinemaCyan else Color.White.copy(alpha = 0.6f),
-                modifier = Modifier.size(22.dp),
-              )
-            }
           }
         }
       }
@@ -1015,22 +878,12 @@ fun VideoPlayerStage(
 }
 
 @OptIn(UnstableApi::class)
-private enum class VideoFillMode(
-  val label: String,
-  val resizeMode: Int,
-  val webObjectFit: String,
-) {
-  FIT("适应", AspectRatioFrameLayout.RESIZE_MODE_FIT, "contain"),
-  ZOOM("铺满", AspectRatioFrameLayout.RESIZE_MODE_ZOOM, "cover"),
-  FILL("拉伸", AspectRatioFrameLayout.RESIZE_MODE_FILL, "fill");
-
-  fun next(): VideoFillMode =
-    when (this) {
-      ZOOM -> FILL
-      FILL -> FIT
-      FIT -> ZOOM
-    }
-}
+private fun VideoFillMode.toExoResizeMode(): Int =
+  when (this) {
+    VideoFillMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    VideoFillMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    VideoFillMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+  }
 
 @OptIn(UnstableApi::class)
 @Composable

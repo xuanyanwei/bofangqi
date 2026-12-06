@@ -18,6 +18,7 @@ import com.example.model.EpisodeItem
 import com.example.model.LastPlaybackSession
 import com.example.model.PlayerSettings
 import com.example.model.SourceFlag
+import com.example.model.VideoFillMode
 import com.example.model.VideoMedia
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -44,6 +45,7 @@ class PreferencesRepository(private val context: Context) {
     val COMPOSE_COLOR = longPreferencesKey("compose_color")
     val USE_WEB_PARSER = booleanPreferencesKey("use_web_parser")
     val SELECTED_LINE_ID = stringPreferencesKey("selected_line_id")
+    val FULLSCREEN_FILL_MODE = stringPreferencesKey("fullscreen_fill_mode")
     val BLOCKED_WORDS = stringSetPreferencesKey("blocked_words")
     val SEARCH_HISTORY = stringPreferencesKey("search_history_json")
     val LAST_SESSION_JSON = stringPreferencesKey("last_session_json")
@@ -58,7 +60,7 @@ class PreferencesRepository(private val context: Context) {
         skipIntroSec = prefs[Keys.SKIP_INTRO_SEC] ?: 90,
         skipOutroEnabled = prefs[Keys.SKIP_OUTRO_ENABLED] ?: false,
         skipOutroSec = prefs[Keys.SKIP_OUTRO_SEC] ?: 120,
-        danmakuEnabled = prefs[Keys.DANMAKU_ENABLED] ?: true,
+        danmakuEnabled = prefs[Keys.DANMAKU_ENABLED] ?: false,
         danmakuOpacity = prefs[Keys.DANMAKU_OPACITY] ?: 1.0f,
         danmakuUnlimited = prefs[Keys.DANMAKU_UNLIMITED] ?: false,
         composeMode =
@@ -70,6 +72,9 @@ class PreferencesRepository(private val context: Context) {
         composeColorArgb = prefs[Keys.COMPOSE_COLOR] ?: 0xFFFFFFFF,
         useWebParser = prefs[Keys.USE_WEB_PARSER] ?: false,
         selectedLineId = prefs[Keys.SELECTED_LINE_ID] ?: "0",
+        fullscreenFillMode =
+          runCatching { VideoFillMode.valueOf(prefs[Keys.FULLSCREEN_FILL_MODE] ?: "") }
+            .getOrDefault(VideoFillMode.ZOOM),
       )
     }
 
@@ -107,6 +112,7 @@ class PreferencesRepository(private val context: Context) {
       prefs[Keys.COMPOSE_COLOR] = settings.composeColorArgb
       prefs[Keys.USE_WEB_PARSER] = settings.useWebParser
       prefs[Keys.SELECTED_LINE_ID] = settings.selectedLineId
+      prefs[Keys.FULLSCREEN_FILL_MODE] = settings.fullscreenFillMode.name
     }
   }
 

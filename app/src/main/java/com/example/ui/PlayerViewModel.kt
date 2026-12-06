@@ -89,8 +89,6 @@ data class PlayerUiState(
         resolution =
           if (videoWidth > 0 && videoHeight > 0) "$videoWidth × $videoHeight" else "自动探测中",
         durationMs = durationMs,
-        danmakuId = "${media.danmakuId}_ep${currentEpisodeIndex + 1}",
-        danmakuCount = danmakuList.size,
       )
 }
 
@@ -463,6 +461,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   fun setSpeed(speed: Float) {
     updateSettings { it.copy(speed = speed) }
     showStatus("播放速度已切换为 ${if (speed == 1.0f) "正常" else "${speed}x"}")
+  }
+
+  fun cycleFullscreenFillMode() {
+    val nextMode = _uiState.value.settings.fullscreenFillMode.next()
+    updateSettings { it.copy(fullscreenFillMode = nextMode) }
+    showStatus("画面比例：${nextMode.label}")
   }
 
   fun toggleDanmakuEnabled() {

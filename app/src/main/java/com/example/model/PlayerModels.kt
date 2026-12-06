@@ -75,6 +75,22 @@ data class DanmakuItem(
   val isSelf: Boolean = false,
 )
 
+enum class VideoFillMode(
+  val label: String,
+  val webObjectFit: String,
+) {
+  FIT("适应", "contain"),
+  ZOOM("铺满", "cover"),
+  FILL("拉伸", "fill");
+
+  fun next(): VideoFillMode =
+    when (this) {
+      ZOOM -> FILL
+      FILL -> FIT
+      FIT -> ZOOM
+    }
+}
+
 data class PlayerSettings(
   val speed: Float = 1.0f,
   val isLoop: Boolean = false,
@@ -82,7 +98,7 @@ data class PlayerSettings(
   val skipIntroSec: Int = 90,
   val skipOutroEnabled: Boolean = false,
   val skipOutroSec: Int = 120,
-  val danmakuEnabled: Boolean = true,
+  val danmakuEnabled: Boolean = false,
   val danmakuOpacity: Float = 1.0f,
   val danmakuUnlimited: Boolean = false,
   val composeMode: DanmakuMode = DanmakuMode.SCROLL,
@@ -90,6 +106,7 @@ data class PlayerSettings(
   val composeColorArgb: Long = 0xFFFFFFFF,
   val useWebParser: Boolean = false,
   val selectedLineId: String = "0",
+  val fullscreenFillMode: VideoFillMode = VideoFillMode.ZOOM,
 )
 
 data class VideoTechnicalStats(
@@ -99,8 +116,6 @@ data class VideoTechnicalStats(
   val videoUrl: String = "",
   val resolution: String = "自动探测中",
   val durationMs: Long = 0L,
-  val danmakuId: String = "",
-  val danmakuCount: Int = 0,
 )
 
 data class SearchResultItem(
