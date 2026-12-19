@@ -15,4 +15,10 @@
     <string name="video_info">视频信息</string>
     <string name="confirm">确定</string>
     <string name="close">关闭</string>
+    <string name="floating_window_active">小窗悬浮播放中，可自由拖动与缩放</string>
+    <string name="floating_window_restore">还原播放</string>
+    <string name="floating_window_shrink">缩小悬浮窗</string>
+    <string name="floating_window_expand">放大悬浮窗</string>
+    <string name="floating_window_system_pip">切换系统画中画</string>
+    <string name="floating_window_resize_handle">拖拽缩放悬浮窗</string>
 </resources>

@@ -15,6 +15,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,14 +31,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -47,19 +55,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAndroidRectF
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.graphics.toRect
@@ -72,6 +87,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.FloatingPlayerPlaceholderCard
+import com.example.ui.FloatingPlayerTopBar
+import com.example.ui.FloatingResizeCornerHandle
 import com.example.ui.LowerContentTabs
 import com.example.ui.ParsingLinesSheet
 import com.example.ui.PlayerSettingsSheet
@@ -80,7 +98,11 @@ import com.example.ui.PlayerViewModel
 import com.example.ui.VideoHeaderCard
 import com.example.ui.VideoInfoDialog
 import com.example.ui.VideoPlayerStage
+import com.example.ui.theme.CinemaCyan
 import com.example.ui.theme.CinemaPlayerTheme
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -111,8 +133,21 @@ fun CinemaPlayerApp(
 
   var isLandscapeFullscreen by rememberSaveable { mutableStateOf(false) }
   var isPageFullscreen by rememberSaveable { mutableStateOf(false) }
+  var isFloatingWindow by rememberSaveable { mutableStateOf(false) }
   var isInPipMode by remember { mutableStateOf(false) }
   var videoBounds by remember { mutableStateOf(Rect()) }
+
+  var floatingWidthDp by remember { mutableFloatStateOf(uiState.settings.floatingWindowWidthDp) }
+  var floatingOffsetX by rememberSaveable { mutableFloatStateOf(-1f) }
+  var floatingOffsetY by rememberSaveable { mutableFloatStateOf(-1f) }
+  var showFloatingSizeBadge by remember { mutableStateOf(false) }
+  var resizeBadgeTick by remember { mutableStateOf(0) }
+
+  LaunchedEffect(uiState.settings.floatingWindowWidthDp) {
+    if (!showFloatingSizeBadge) {
+      floatingWidthDp = uiState.settings.floatingWindowWidthDp
+    }
+  }
 
   var showPlayerSettings by remember { mutableStateOf(false) }
   var showParsingLines by remember { mutableStateOf(false) }
@@ -228,12 +263,17 @@ fun CinemaPlayerApp(
     }
   }
 
-  BackHandler(enabled = isLandscapeFullscreen || isPageFullscreen) {
-    isLandscapeFullscreen = false
-    isPageFullscreen = false
+  BackHandler(enabled = isLandscapeFullscreen || isPageFullscreen || isFloatingWindow) {
+    when {
+      isLandscapeFullscreen || isPageFullscreen -> {
+        isLandscapeFullscreen = false
+        isPageFullscreen = false
+      }
+      isFloatingWindow -> isFloatingWindow = false
+    }
   }
 
-  val enterPipAction: () -> Unit = {
+  val enterSystemPipAction: () -> Unit = {
     if (pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val aspect = computeSafePipAspectRatio(uiState.videoWidth, uiState.videoHeight)
       val builder = PictureInPictureParams.Builder().setAspectRatio(aspect)
@@ -246,7 +286,14 @@ fun CinemaPlayerApp(
     }
   }
 
+  val enterFloatingWindowAction: () -> Unit = {
+    isLandscapeFullscreen = false
+    isPageFullscreen = false
+    isFloatingWindow = true
+  }
+
   val isFullViewport = isInPipMode || isLandscapeFullscreen || isPageFullscreen
+  val isFloatingActive = isFloatingWindow && !isFullViewport
 
   Scaffold(
     modifier = Modifier.fillMaxSize(),
@@ -258,66 +305,226 @@ fun CinemaPlayerApp(
           .background(MaterialTheme.colorScheme.background)
           .padding(innerPadding)
     ) {
-      val isTabletExpanded = maxWidth >= 840.dp && !isFullViewport
+      val density = LocalDensity.current
+      val containerW = maxWidth
+      val containerH = maxHeight
+      val isTabletExpanded = containerW >= 840.dp && !isFullViewport
+
+      // 1. Background page content (always rendered unless fullscreen / system PiP)
+      if (!isFullViewport) {
+        if (isTabletExpanded) {
+          Row(
+            modifier = Modifier.fillMaxSize().padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+          ) {
+            Column(
+              modifier = Modifier.weight(0.58f).fillMaxHeight(),
+              verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                if (isFloatingActive) {
+                  FloatingPlayerPlaceholderCard(
+                    title = uiState.media.title,
+                    episodeTitle = uiState.currentEpisode.title,
+                    onRestore = { isFloatingWindow = false },
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                  )
+                }
+              }
+
+              VideoHeaderCard(
+                uiState = uiState,
+                onCantPlaySwitchClick = { showParsingLines = true },
+                onOpenVideoInfo = { showVideoInfo = true },
+                onRestoreDefault = viewModel::restoreDefaultDiRenJie,
+              )
+            }
+
+            Surface(
+              modifier = Modifier.weight(0.42f).fillMaxHeight(),
+              shape = RoundedCornerShape(16.dp),
+              color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+              LowerContentTabs(
+                uiState = uiState,
+                onSelectEpisode = { viewModel.selectEpisode(it, autoPlay = true) },
+                onSelectSource = viewModel::selectSourceFlag,
+                onUpdateSearchQuery = viewModel::updateSearchQuery,
+                onExecuteSearch = viewModel::executeSearch,
+                onOpenSearchResult = viewModel::openSearchResult,
+              )
+            }
+          }
+        } else {
+          Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+              if (isFloatingActive) {
+                FloatingPlayerPlaceholderCard(
+                  title = uiState.media.title,
+                  episodeTitle = uiState.currentEpisode.title,
+                  onRestore = { isFloatingWindow = false },
+                  modifier = Modifier.fillMaxSize(),
+                )
+              }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            VideoHeaderCard(
+              uiState = uiState,
+              onCantPlaySwitchClick = { showParsingLines = true },
+              onOpenVideoInfo = { showVideoInfo = true },
+              onRestoreDefault = viewModel::restoreDefaultDiRenJie,
+              modifier = Modifier.padding(horizontal = 12.dp),
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            LowerContentTabs(
+              uiState = uiState,
+              onSelectEpisode = { viewModel.selectEpisode(it, autoPlay = true) },
+              onSelectSource = viewModel::selectSourceFlag,
+              onUpdateSearchQuery = viewModel::updateSearchQuery,
+              onExecuteSearch = viewModel::executeSearch,
+              onOpenSearchResult = viewModel::openSearchResult,
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+      }
+
+      // 2. Single persistent VideoPlayerStage container (never reloads WebView or resets ExoPlayer)
+      val minFloatingWidthDp = 200f
+      val maxFloatingWidthDp =
+        minOf(
+          (containerW.value - 16f),
+          (containerH.value - 64f) * (16f / 9f),
+        ).coerceAtLeast(minFloatingWidthDp)
+      val clampedFloatingWidthDp = floatingWidthDp.coerceIn(minFloatingWidthDp, maxFloatingWidthDp)
+      val floatingVideoHeightDp = clampedFloatingWidthDp * (9f / 16f)
+      val floatingTopBarDp = 48f
+      val floatingTotalHeightDp = floatingTopBarDp + floatingVideoHeightDp
+
+      val containerWPx = with(density) { containerW.toPx() }
+      val containerHPx = with(density) { containerH.toPx() }
+      val marginPx = with(density) { 8.dp.toPx() }
+      val floatingWPx = with(density) { clampedFloatingWidthDp.dp.toPx() }
+      val floatingHPx = with(density) { floatingTotalHeightDp.dp.toPx() }
+      val maxOffsetX = (containerWPx - floatingWPx - marginPx).coerceAtLeast(marginPx)
+      val maxOffsetY = (containerHPx - floatingHPx - marginPx).coerceAtLeast(marginPx)
+
+      LaunchedEffect(isFloatingActive, maxOffsetX, maxOffsetY) {
+        if (isFloatingActive) {
+          if (floatingOffsetX < 0f || floatingOffsetY < 0f) {
+            floatingOffsetX = maxOffsetX
+            floatingOffsetY = (maxOffsetY - with(density) { 12.dp.toPx() }).coerceAtLeast(marginPx)
+          } else {
+            floatingOffsetX = floatingOffsetX.coerceIn(marginPx, maxOffsetX)
+            floatingOffsetY = floatingOffsetY.coerceIn(marginPx, maxOffsetY)
+          }
+        }
+      }
+
+      val resolvedFloatX =
+        if (floatingOffsetX < 0f) maxOffsetX else floatingOffsetX.coerceIn(marginPx, maxOffsetX)
+      val resolvedFloatY =
+        if (floatingOffsetY < 0f) maxOffsetY else floatingOffsetY.coerceIn(marginPx, maxOffsetY)
+
+      val inlineX = if (isTabletExpanded) 16.dp else 0.dp
+      val inlineY = if (isTabletExpanded) 16.dp else 0.dp
+      val inlineW = if (isTabletExpanded) (containerW - 48.dp) * 0.58f else containerW
+      val inlineH = inlineW * (9f / 16f)
+
+      val latestMaxFloatingWidthDp by rememberUpdatedState(maxFloatingWidthDp)
+      val latestMaxOffsetX by rememberUpdatedState(maxOffsetX)
+      val latestMaxOffsetY by rememberUpdatedState(maxOffsetY)
+
+      val applyFloatingResize: (Float) -> Unit = { newWidthDp ->
+        val nextW = newWidthDp.coerceIn(minFloatingWidthDp, latestMaxFloatingWidthDp)
+        floatingWidthDp = nextW
+        resizeBadgeTick++
+      }
+
+      val commitFloatingResize: () -> Unit = {
+        viewModel.setFloatingWindowWidthDp(floatingWidthDp.coerceIn(minFloatingWidthDp, latestMaxFloatingWidthDp))
+      }
+
+      LaunchedEffect(resizeBadgeTick) {
+        if (resizeBadgeTick > 0) {
+          showFloatingSizeBadge = true
+          delay(400L)
+          commitFloatingResize()
+          delay(700L)
+          showFloatingSizeBadge = false
+        }
+      }
 
       val playerModifierBase =
         Modifier.onGloballyPositioned { coords ->
           videoBounds = coords.boundsInWindow().toAndroidRectF().toRect()
         }
 
-      if (isFullViewport) {
-        VideoPlayerStage(
-          exoPlayer = viewModel.exoPlayer,
-          uiState = uiState,
-          isInPipMode = isInPipMode,
-          isFullscreen = isLandscapeFullscreen,
-          isPageFullscreen = isPageFullscreen,
-          onTogglePlayPause = viewModel::togglePlayPause,
-          onNextEpisode = viewModel::playNextEpisode,
-          onSeekTo = viewModel::seekTo,
-          onSeekBy = viewModel::seekBy,
-          onChangeVolume = viewModel::setVolume,
-          onSelectSpeed = viewModel::setSpeed,
-          onCycleFillMode = viewModel::cycleFullscreenFillMode,
-          onResumeMemory = viewModel::resumeFromMemory,
-          onDismissMemory = viewModel::dismissMemoryPrompt,
-          onToggleWebParser = viewModel::setUseWebParser,
-          onOpenSettingsSheet = { showPlayerSettings = true },
-          onOpenVideoInfo = { showVideoInfo = true },
-          onOpenFullscreenDrawer = { showFullscreenEpisodes = true },
-          onEnterPip = enterPipAction,
-          onTogglePageFullscreen = { isPageFullscreen = !isPageFullscreen },
-          onToggleFullscreen = {
-            if (isLandscapeFullscreen) {
-              isLandscapeFullscreen = false
-            } else {
-              isPageFullscreen = false
-              isLandscapeFullscreen = true
-            }
-          },
-          onBackClick = {
-            isLandscapeFullscreen = false
-            isPageFullscreen = false
-          },
-          onClearStatus = viewModel::clearStatus,
-          modifier = playerModifierBase.fillMaxSize(),
-        )
-      } else if (isTabletExpanded) {
-        // Adaptive 2-pane layout for Tablets / Foldables
-        Row(
-          modifier = Modifier.fillMaxSize().padding(16.dp),
-          horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-          Column(
-            modifier = Modifier.weight(0.58f).fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
+      val outerPlacementModifier =
+        when {
+          isFullViewport -> Modifier.fillMaxSize()
+          isFloatingActive ->
+            Modifier
+              .offset { IntOffset(resolvedFloatX.roundToInt(), resolvedFloatY.roundToInt()) }
+              .width(clampedFloatingWidthDp.dp)
+              .height(floatingTotalHeightDp.dp)
+              .testTag("floating_player_window")
+          else ->
+            Modifier
+              .offset(x = inlineX, y = inlineY)
+              .width(inlineW)
+              .height(inlineH)
+        }
+
+      val latestResolvedFloatX by rememberUpdatedState(resolvedFloatX)
+      val latestResolvedFloatY by rememberUpdatedState(resolvedFloatY)
+      val latestFloatingWidthDp by rememberUpdatedState(clampedFloatingWidthDp)
+      val latestApplyResize by rememberUpdatedState(applyFloatingResize)
+      val latestCommitResize by rememberUpdatedState(commitFloatingResize)
+
+      Surface(
+        modifier = outerPlacementModifier,
+        shape = if (isFloatingActive) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp),
+        color = Color.Black,
+        border =
+          if (isFloatingActive) BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.55f)) else null,
+        shadowElevation = if (isFloatingActive) 14.dp else 0.dp,
+      ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+          if (isFloatingActive) {
+            FloatingPlayerTopBar(
+              canShrink = clampedFloatingWidthDp > minFloatingWidthDp + 1f,
+              canExpand = clampedFloatingWidthDp < maxFloatingWidthDp - 1f,
+              pipSupported = pipSupported,
+              onDragMove = { dx, dy ->
+                floatingOffsetX = (latestResolvedFloatX + dx).coerceIn(marginPx, latestMaxOffsetX)
+                floatingOffsetY = (latestResolvedFloatY + dy).coerceIn(marginPx, latestMaxOffsetY)
+              },
+              onShrink = {
+                latestApplyResize(latestFloatingWidthDp - 28f)
+                latestCommitResize()
+              },
+              onExpand = {
+                latestApplyResize(latestFloatingWidthDp + 28f)
+                latestCommitResize()
+              },
+              onEnterSystemPip = enterSystemPipAction,
+              onRestore = { isFloatingWindow = false },
+            )
+          }
+
+          Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             VideoPlayerStage(
               exoPlayer = viewModel.exoPlayer,
               uiState = uiState,
-              isInPipMode = false,
-              isFullscreen = false,
-              isPageFullscreen = false,
+              isInPipMode = isInPipMode,
+              isFullscreen = isLandscapeFullscreen,
+              isPageFullscreen = isPageFullscreen,
+              isFloatingWindow = isFloatingActive,
               onTogglePlayPause = viewModel::togglePlayPause,
               onNextEpisode = viewModel::playNextEpisode,
               onSeekTo = viewModel::seekTo,
@@ -330,89 +537,106 @@ fun CinemaPlayerApp(
               onToggleWebParser = viewModel::setUseWebParser,
               onOpenSettingsSheet = { showPlayerSettings = true },
               onOpenVideoInfo = { showVideoInfo = true },
-              onOpenFullscreenDrawer = null,
-              onEnterPip = enterPipAction,
-              onTogglePageFullscreen = { isPageFullscreen = true },
-              onToggleFullscreen = { isLandscapeFullscreen = true },
-              onBackClick = { activity.moveTaskToBack(true) },
+              onOpenFullscreenDrawer =
+                if (isFullViewport) ({ showFullscreenEpisodes = true }) else null,
+              onEnterPip = enterFloatingWindowAction,
+              onTogglePageFullscreen = {
+                isFloatingWindow = false
+                isPageFullscreen = !isPageFullscreen
+              },
+              onToggleFullscreen = {
+                isFloatingWindow = false
+                if (isLandscapeFullscreen) {
+                  isLandscapeFullscreen = false
+                } else {
+                  isPageFullscreen = false
+                  isLandscapeFullscreen = true
+                }
+              },
+              onBackClick = {
+                when {
+                  isFloatingActive -> isFloatingWindow = false
+                  isFullViewport -> {
+                    isLandscapeFullscreen = false
+                    isPageFullscreen = false
+                  }
+                  else -> activity.moveTaskToBack(true)
+                }
+              },
               onClearStatus = viewModel::clearStatus,
-              modifier = playerModifierBase.fillMaxWidth().aspectRatio(16f / 9f),
+              modifier = playerModifierBase.fillMaxSize(),
             )
 
-            VideoHeaderCard(
-              uiState = uiState,
-              onCantPlaySwitchClick = { showParsingLines = true },
-              onOpenVideoInfo = { showVideoInfo = true },
-              onRestoreDefault = viewModel::restoreDefaultDiRenJie,
-            )
+            if (isFloatingActive) {
+              // Native video gesture layer: pinch-to-zoom, 1-finger drag move, tap play/pause
+              if (!uiState.settings.useWebParser) {
+                Box(
+                  modifier =
+                    Modifier.fillMaxSize()
+                      .pointerInput(density) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                          if (abs(zoom - 1f) > 0.005f) {
+                            latestApplyResize(latestFloatingWidthDp * zoom)
+                          }
+                          floatingOffsetX =
+                            (latestResolvedFloatX + pan.x).coerceIn(marginPx, latestMaxOffsetX)
+                          floatingOffsetY =
+                            (latestResolvedFloatY + pan.y).coerceIn(marginPx, latestMaxOffsetY)
+                        }
+                      }
+                      .pointerInput(Unit) {
+                        detectTapGestures(onTap = { viewModel.togglePlayPause() })
+                      }
+                ) {
+                  if (!uiState.isPlaying) {
+                    Box(
+                      modifier =
+                        Modifier.align(Alignment.Center)
+                          .size(44.dp)
+                          .clip(CircleShape)
+                          .background(Color(0x99000000)),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "播放",
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp),
+                      )
+                    }
+                  }
+                }
+              }
+
+              // Live floating window size badge while resizing
+              if (showFloatingSizeBadge) {
+                Surface(
+                  modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+                  color = Color(0xCC0B0E14),
+                  shape = RoundedCornerShape(12.dp),
+                ) {
+                  Text(
+                    text = "${clampedFloatingWidthDp.roundToInt()} dp",
+                    color = CinemaCyan,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  )
+                }
+              }
+
+              // Bottom-right free-resize drag handle (works in both ExoPlayer and WebParser modes)
+              FloatingResizeCornerHandle(
+                onResizeDrag = { dx, dy ->
+                  val dominantDeltaPx =
+                    if (abs(dx) >= abs(dy * (16f / 9f))) dx else dy * (16f / 9f)
+                  val deltaDp = with(density) { dominantDeltaPx.toDp().value }
+                  latestApplyResize(latestFloatingWidthDp + deltaDp)
+                },
+                onResizeEnd = { latestCommitResize() },
+                modifier = Modifier.align(Alignment.BottomEnd),
+              )
+            }
           }
-
-          Surface(
-            modifier = Modifier.weight(0.42f).fillMaxHeight(),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-          ) {
-            LowerContentTabs(
-              uiState = uiState,
-              onSelectEpisode = { viewModel.selectEpisode(it, autoPlay = true) },
-              onSelectSource = viewModel::selectSourceFlag,
-              onUpdateSearchQuery = viewModel::updateSearchQuery,
-              onExecuteSearch = viewModel::executeSearch,
-              onOpenSearchResult = viewModel::openSearchResult,
-            )
-          }
-        }
-      } else {
-        // Compact Mobile Portrait Layout
-        Column(modifier = Modifier.fillMaxSize()) {
-          VideoPlayerStage(
-            exoPlayer = viewModel.exoPlayer,
-            uiState = uiState,
-            isInPipMode = false,
-            isFullscreen = false,
-            isPageFullscreen = false,
-            onTogglePlayPause = viewModel::togglePlayPause,
-            onNextEpisode = viewModel::playNextEpisode,
-            onSeekTo = viewModel::seekTo,
-            onSeekBy = viewModel::seekBy,
-            onChangeVolume = viewModel::setVolume,
-            onSelectSpeed = viewModel::setSpeed,
-            onCycleFillMode = viewModel::cycleFullscreenFillMode,
-            onResumeMemory = viewModel::resumeFromMemory,
-            onDismissMemory = viewModel::dismissMemoryPrompt,
-            onToggleWebParser = viewModel::setUseWebParser,
-            onOpenSettingsSheet = { showPlayerSettings = true },
-            onOpenVideoInfo = { showVideoInfo = true },
-            onOpenFullscreenDrawer = null,
-            onEnterPip = enterPipAction,
-            onTogglePageFullscreen = { isPageFullscreen = true },
-            onToggleFullscreen = { isLandscapeFullscreen = true },
-            onBackClick = { activity.moveTaskToBack(true) },
-            onClearStatus = viewModel::clearStatus,
-            modifier = playerModifierBase.fillMaxWidth().aspectRatio(16f / 9f),
-          )
-
-          Spacer(Modifier.height(8.dp))
-
-          VideoHeaderCard(
-            uiState = uiState,
-            onCantPlaySwitchClick = { showParsingLines = true },
-            onOpenVideoInfo = { showVideoInfo = true },
-            onRestoreDefault = viewModel::restoreDefaultDiRenJie,
-            modifier = Modifier.padding(horizontal = 12.dp),
-          )
-
-          Spacer(Modifier.height(4.dp))
-
-          LowerContentTabs(
-            uiState = uiState,
-            onSelectEpisode = { viewModel.selectEpisode(it, autoPlay = true) },
-            onSelectSource = viewModel::selectSourceFlag,
-            onUpdateSearchQuery = viewModel::updateSearchQuery,
-            onExecuteSearch = viewModel::executeSearch,
-            onOpenSearchResult = viewModel::openSearchResult,
-            modifier = Modifier.weight(1f),
-          )
         }
       }
     }

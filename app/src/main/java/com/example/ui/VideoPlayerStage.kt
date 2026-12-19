@@ -120,6 +120,7 @@ fun VideoPlayerStage(
   isInPipMode: Boolean,
   isFullscreen: Boolean,
   isPageFullscreen: Boolean,
+  isFloatingWindow: Boolean = false,
   onTogglePlayPause: () -> Unit,
   onNextEpisode: () -> Unit,
   onSeekTo: (Long) -> Unit,
@@ -151,7 +152,8 @@ fun VideoPlayerStage(
   var showVolumeSlider by remember { mutableStateOf(false) }
   var clockText by remember { mutableStateOf("00:00:00") }
 
-  val isAnyFullscreen = (isFullscreen || isPageFullscreen) && !isInPipMode
+  val isAnyFullscreen = (isFullscreen || isPageFullscreen) && !isInPipMode && !isFloatingWindow
+  val hideChrome = isInPipMode || isFloatingWindow
   val fillMode = if (isAnyFullscreen) uiState.settings.fullscreenFillMode else VideoFillMode.FIT
 
   // Live clock in top bar (#stats equivalent)
@@ -195,8 +197,8 @@ fun VideoPlayerStage(
       WebParserVideoView(
         url = uiState.currentEpisode.webPlayUrl.ifBlank { uiState.media.pageUrl },
         lineId = uiState.settings.selectedLineId,
-        isFullViewport = isAnyFullscreen,
-        webObjectFit = fillMode.webObjectFit,
+        isFullViewport = isAnyFullscreen || isFloatingWindow,
+        webObjectFit = if (isFloatingWindow) "contain" else fillMode.webObjectFit,
         modifier = Modifier.fillMaxSize(),
       )
     } else {
@@ -209,7 +211,7 @@ fun VideoPlayerStage(
     }
 
     // 3. Touch Gesture Catcher (native ExoPlayer mode only so WebView stays interactive)
-    if (!isInPipMode && !uiState.settings.useWebParser) {
+    if (!hideChrome && !uiState.settings.useWebParser) {
       var dragBrightness by remember {
         mutableFloatStateOf(
           activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
@@ -265,7 +267,7 @@ fun VideoPlayerStage(
     }
 
     // 4. Center Buffering / Error Overlays
-    if (!isInPipMode && uiState.isBuffering && !uiState.settings.useWebParser && uiState.playerError == null) {
+    if (!hideChrome && uiState.isBuffering && !uiState.settings.useWebParser && uiState.playerError == null) {
       Column(
         modifier = Modifier.align(Alignment.Center),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -280,7 +282,7 @@ fun VideoPlayerStage(
       }
     }
 
-    if (!isInPipMode && uiState.playerError != null && !uiState.settings.useWebParser) {
+    if (!hideChrome && uiState.playerError != null && !uiState.settings.useWebParser) {
       Surface(
         modifier =
           Modifier.align(Alignment.Center)
@@ -328,7 +330,7 @@ fun VideoPlayerStage(
     }
 
     // 5. Gesture HUD Pill (Brightness / Volume / Double-tap seek)
-    if (!isInPipMode && gestureHudText != null) {
+    if (!hideChrome && gestureHudText != null) {
       Surface(
         modifier = Modifier.align(Alignment.Center),
         color = Color(0xCC0B0E14),
@@ -358,7 +360,7 @@ fun VideoPlayerStage(
 
     // 6. Status Notice Toast Pill
     AnimatedVisibility(
-      visible = !isInPipMode && uiState.statusMessage != null,
+      visible = !hideChrome && uiState.statusMessage != null,
       enter = fadeIn(),
       exit = fadeOut(),
       modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp),
@@ -377,7 +379,7 @@ fun VideoPlayerStage(
     }
 
     // 7. Memory Play Prompt Pill (记忆播放)
-    if (!isInPipMode && uiState.memoryResumePositionMs != null && !uiState.settings.useWebParser) {
+    if (!hideChrome && uiState.memoryResumePositionMs != null && !uiState.settings.useWebParser) {
       val resumeMs = uiState.memoryResumePositionMs
       Surface(
         modifier =
@@ -418,7 +420,7 @@ fun VideoPlayerStage(
 
     // 8. Top Overlay Bar (always visible in WebParser mode so user is never trapped; toggles in ExoPlayer)
     AnimatedVisibility(
-      visible = !isInPipMode && (controlsVisible || uiState.settings.useWebParser),
+      visible = !hideChrome && (controlsVisible || uiState.settings.useWebParser),
       enter = fadeIn(),
       exit = fadeOut(),
       modifier = Modifier.align(Alignment.TopCenter),
@@ -536,7 +538,7 @@ fun VideoPlayerStage(
     // 9. Bottom Control Bar
     AnimatedVisibility(
       visible =
-        !isInPipMode &&
+        !hideChrome &&
           ((controlsVisible && !uiState.settings.useWebParser) || uiState.settings.useWebParser),
       enter = fadeIn(),
       exit = fadeOut(),

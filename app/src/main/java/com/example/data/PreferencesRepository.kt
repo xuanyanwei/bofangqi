@@ -46,6 +46,7 @@ class PreferencesRepository(private val context: Context) {
     val USE_WEB_PARSER = booleanPreferencesKey("use_web_parser")
     val SELECTED_LINE_ID = stringPreferencesKey("selected_line_id")
     val FULLSCREEN_FILL_MODE = stringPreferencesKey("fullscreen_fill_mode")
+    val FLOATING_WINDOW_WIDTH_DP = floatPreferencesKey("floating_window_width_dp")
     val BLOCKED_WORDS = stringSetPreferencesKey("blocked_words")
     val SEARCH_HISTORY = stringPreferencesKey("search_history_json")
     val LAST_SESSION_JSON = stringPreferencesKey("last_session_json")
@@ -75,6 +76,7 @@ class PreferencesRepository(private val context: Context) {
         fullscreenFillMode =
           runCatching { VideoFillMode.valueOf(prefs[Keys.FULLSCREEN_FILL_MODE] ?: "") }
             .getOrDefault(VideoFillMode.ZOOM),
+        floatingWindowWidthDp = (prefs[Keys.FLOATING_WINDOW_WIDTH_DP] ?: 240f).coerceIn(200f, 600f),
       )
     }
 
@@ -113,6 +115,7 @@ class PreferencesRepository(private val context: Context) {
       prefs[Keys.USE_WEB_PARSER] = settings.useWebParser
       prefs[Keys.SELECTED_LINE_ID] = settings.selectedLineId
       prefs[Keys.FULLSCREEN_FILL_MODE] = settings.fullscreenFillMode.name
+      prefs[Keys.FLOATING_WINDOW_WIDTH_DP] = settings.floatingWindowWidthDp.coerceIn(200f, 600f)
     }
   }
 

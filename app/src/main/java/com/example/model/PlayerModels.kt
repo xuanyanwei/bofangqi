@@ -107,6 +107,7 @@ data class PlayerSettings(
   val useWebParser: Boolean = false,
   val selectedLineId: String = "0",
   val fullscreenFillMode: VideoFillMode = VideoFillMode.ZOOM,
+  val floatingWindowWidthDp: Float = 240f,
 )
 
 data class VideoTechnicalStats(

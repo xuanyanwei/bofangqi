@@ -469,6 +469,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     showStatus("画面比例：${nextMode.label}")
   }
 
+  fun setFloatingWindowWidthDp(widthDp: Float) {
+    val clamped = widthDp.coerceIn(200f, 600f)
+    updateSettings { it.copy(floatingWindowWidthDp = clamped) }
+  }
+
   fun toggleDanmakuEnabled() {
     val next = !_uiState.value.settings.danmakuEnabled
     updateSettings { it.copy(danmakuEnabled = next) }
