@@ -638,12 +638,15 @@ private fun FullscreenEpisodeSheet(
   onDismiss: () -> Unit,
 ) {
   var matchKeyword by remember(uiState.media.id) {
-    mutableStateOf(
-      uiState.searchQuery.ifBlank {
-        if (com.example.ui.PlatformEpisodeExtractor.isGenericTitle(uiState.media.title)) ""
-        else uiState.media.title
+    val validQuery =
+      uiState.searchQuery.trim().takeIf {
+        it.length >= 2 && !com.example.ui.PlatformEpisodeExtractor.isGenericTitle(it)
       }
-    )
+    val validTitle =
+      uiState.media.title.trim().takeIf {
+        it.length >= 2 && !com.example.ui.PlatformEpisodeExtractor.isGenericTitle(it)
+      }
+    mutableStateOf(validQuery ?: validTitle.orEmpty())
   }
 
   ModalBottomSheet(
@@ -678,33 +681,61 @@ private fun FullscreenEpisodeSheet(
       }
 
       if (uiState.media.episodes.size <= 1) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          OutlinedTextField(
-            value = matchKeyword,
-            onValueChange = { matchKeyword = it },
-            placeholder = { Text("输入片名一键匹配完整选集") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onQuickMatchEpisodes(matchKeyword) }),
-            modifier = Modifier.weight(1f).testTag("fs_input_match_episodes"),
-          )
-          Button(
-            onClick = { onQuickMatchEpisodes(matchKeyword) },
-            enabled = matchKeyword.trim().length >= 2 && !uiState.isMatchingEpisodes,
-            modifier = Modifier.testTag("fs_btn_match_episodes"),
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            if (uiState.isMatchingEpisodes) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.onPrimary,
-              )
-            } else {
-              Text("匹配")
+            OutlinedTextField(
+              value = matchKeyword,
+              onValueChange = { matchKeyword = it },
+              label = { Text("输入剧名匹配全集") },
+              placeholder = { Text("例如：神探狄仁杰（勿输集数01）") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+              keyboardActions = KeyboardActions(onSearch = { onQuickMatchEpisodes(matchKeyword) }),
+              modifier = Modifier.weight(1f).testTag("fs_input_match_episodes"),
+            )
+            Button(
+              onClick = { onQuickMatchEpisodes(matchKeyword) },
+              enabled =
+                matchKeyword.trim().length >= 2 &&
+                  !com.example.ui.PlatformEpisodeExtractor.isGenericTitle(matchKeyword) &&
+                  !uiState.isMatchingEpisodes,
+              modifier = Modifier.testTag("fs_btn_match_episodes"),
+            ) {
+              if (uiState.isMatchingEpisodes) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(16.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+              } else {
+                Text("匹配")
+              }
+            }
+          }
+
+          val quickHistory =
+            uiState.searchHistory
+              .filter { !com.example.ui.PlatformEpisodeExtractor.isGenericTitle(it) }
+              .take(5)
+          if (quickHistory.isNotEmpty()) {
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              quickHistory.forEach { kw ->
+                FilterChip(
+                  selected = false,
+                  onClick = {
+                    matchKeyword = kw
+                    onQuickMatchEpisodes(kw)
+                  },
+                  label = { Text(kw) },
+                )
+              }
             }
           }
         }

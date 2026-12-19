@@ -284,13 +284,23 @@ object PlatformEpisodeExtractor {
   }
 
   fun isGenericTitle(raw: String): Boolean {
-    val norm = raw.trim().lowercase().replace(Regex("[\\s·\\-_|]+"), "")
-    if (norm.isBlank()) return true
+    val trimmed = raw.trim()
+    val norm = trimmed.lowercase().replace(Regex("[\\s·\\-_|]+"), "")
+    if (norm.length < 2) return true
     if (norm in genericTitles.map { it.lowercase().replace(Regex("[\\s·\\-_|]+"), "") }) {
+      return true
+    }
+    // Reject pure numbers, episode tokens ("01", "第01集", "ep1", "p2"), and parser line tags ("lx-4k", "zx-1080")
+    if (Regex("^\\d{1,6}$").matches(norm)) return true
+    if (Regex("^(第?\\d{1,4}[集期话]?|ep\\d{1,4}|p\\d{1,3})$", RegexOption.IGNORE_CASE).matches(norm)) {
+      return true
+    }
+    if (Regex("^[a-z0-9]{1,5}(4k|1080|720|hd)$", RegexOption.IGNORE_CASE).matches(norm)) {
       return true
     }
     return norm.contains("中国领先的在线视频") ||
       norm.contains("正在加载") ||
+      norm.contains("在线人数") ||
       norm.startsWith("about:blank")
   }
 
@@ -300,6 +310,7 @@ object PlatformEpisodeExtractor {
         .trim()
         .replace(Regex("^(腾讯视频|爱奇艺|优酷视频|优酷|哔哩哔哩|bilibili|B站|芒果TV|央视网|CCTV)\\s*[-_|·：:]+\\s*", RegexOption.IGNORE_CASE), "")
         .replace(Regex("[-_|·：:]+\\s*(腾讯视频|爱奇艺|优酷视频|优酷|哔哩哔哩|bilibili|B站|芒果TV|央视网|CCTV|高清在线观看|在线观看|全集|中国领先的在线视频.*).*$", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("[-_\\s]+\\d{1,4}([-_\\s]+(1080p|720p|4k|高清|超清|蓝光).*)?$", RegexOption.IGNORE_CASE), "")
         .replace(Regex("第\\s*[0-9一二三四五六七八九十百零]+\\s*[集期话]"), "")
         .replace(Regex("\\bEP\\s*\\d+\\b", RegexOption.IGNORE_CASE), "")
         .replace(Regex("[《》【】\\[\\]()（）]"), " ")
@@ -308,6 +319,20 @@ object PlatformEpisodeExtractor {
         .trim()
     if (s.length > 24) s = s.take(24).trim()
     return if (isGenericTitle(s)) "" else s
+  }
+
+  fun extractInnerPlatformUrl(webPlayUrl: String): String? {
+    val trimmed = webPlayUrl.trim()
+    if (trimmed.isBlank()) return null
+    if (!trimmed.startsWith(JiexiRepository.LX_PARSER_PREFIX)) {
+      return trimmed.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    }
+    return runCatching {
+      val encoded = trimmed.substringAfter(JiexiRepository.LX_PARSER_PREFIX).substringBefore('&')
+      java.net.URLDecoder.decode(encoded, "UTF-8")
+        .trim()
+        .takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    }.getOrNull()
   }
 
   private fun toLxUrl(url: String): String =

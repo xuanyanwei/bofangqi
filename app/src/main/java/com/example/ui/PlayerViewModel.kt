@@ -248,6 +248,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
           val epTitle = media.episodes[epIndex].title
           showStatus("已恢复上次播放：《${media.title}》$epTitle (${formatTimeMs(savedPos)})")
         }
+        if (PlatformEpisodeExtractor.isGenericTitle(media.title) && media.episodes.size <= 1) {
+          resolveTitleAndMatchFromWrappedUrl(
+            targetMediaId = media.id,
+            webPlayUrl = media.episodes.getOrNull(epIndex)?.webPlayUrl.orEmpty().ifBlank { media.pageUrl },
+          )
+        }
       } else {
         val media = _uiState.value.media
         val progressMap = prefsRepo.getAllEpisodeProgress(media.id, media.episodes.size)
@@ -634,6 +640,32 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         searchTerms = searchTerms,
         promoteIfSingleEpisode = lxEpisodes.size <= 1,
       )
+    } else {
+      resolveTitleAndMatchFromWrappedUrl(
+        targetMediaId = id,
+        webPlayUrl = lxEpisodes[initialIdx].webPlayUrl,
+      )
+    }
+  }
+
+  private fun resolveTitleAndMatchFromWrappedUrl(targetMediaId: String, webPlayUrl: String) {
+    val innerUrl = PlatformEpisodeExtractor.extractInnerPlatformUrl(webPlayUrl) ?: return
+    viewModelScope.launch {
+      val rawTitle = jiexiRepo.fetchPageTitleFromUrl(innerUrl) ?: return@launch
+      val cleanTitle = PlatformEpisodeExtractor.cleanDramaName(rawTitle)
+      if (cleanTitle.length < 2 || PlatformEpisodeExtractor.isGenericTitle(cleanTitle)) {
+        return@launch
+      }
+      _uiState.update { state ->
+        if (state.media.id != targetMediaId) return@update state
+        if (!PlatformEpisodeExtractor.isGenericTitle(state.media.title)) return@update state
+        state.copy(media = state.media.copy(title = cleanTitle))
+      }
+      matchRemoteEpisodesInBackground(
+        targetMediaId = targetMediaId,
+        searchTerms = listOf(cleanTitle),
+        promoteIfSingleEpisode = true,
+      )
     }
   }
 
@@ -822,9 +854,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun quickMatchEpisodes(keyword: String) {
-    val clean = PlatformEpisodeExtractor.cleanDramaName(keyword).ifBlank { keyword.trim() }
-    if (clean.length < 2) {
-      showStatus("请输入至少 2 个字的片名")
+    val raw = keyword.trim()
+    if (PlatformEpisodeExtractor.isGenericTitle(raw)) {
+      showStatus("请输入真实剧名/片名（如：神探狄仁杰），不要输集数或平台名")
+      return
+    }
+    val clean = PlatformEpisodeExtractor.cleanDramaName(raw).ifBlank { raw }
+    if (clean.length < 2 || PlatformEpisodeExtractor.isGenericTitle(clean)) {
+      showStatus("请输入真实剧名/片名（如：神探狄仁杰），不要输集数或平台名")
       return
     }
     val currentMediaId = _uiState.value.media.id

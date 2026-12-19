@@ -481,6 +481,56 @@ class JiexiRepository {
       }.getOrDefault(false)
     }
 
+  suspend fun fetchPageTitleFromUrl(targetUrl: String): String? =
+    withContext(Dispatchers.IO) {
+      val trimmed = targetUrl.trim()
+      if (!isHttpUrl(trimmed)) return@withContext null
+      // Skip bare homepages / search pages (no drama title on them)
+      val lower = trimmed.lowercase()
+      val pathOnly = lower.substringAfter("://").substringAfter("/", "").substringBefore('?')
+      if (pathOnly.isBlank() || lower.contains("/search") || lower.contains("/so/")) {
+        return@withContext null
+      }
+      val metaClient =
+        client
+          .newBuilder()
+          .connectTimeout(5, TimeUnit.SECONDS)
+          .readTimeout(5, TimeUnit.SECONDS)
+          .build()
+      runCatching {
+        val req =
+          Request.Builder()
+            .url(trimmed)
+            .header("User-Agent", MOBILE_UA)
+            .build()
+        metaClient.newCall(req).execute().use { resp ->
+          if (!resp.isSuccessful) return@use null
+          val html =
+            resp.body?.source()?.let { src ->
+              src.request(40_960)
+              val bytes = src.buffer.size.coerceAtMost(40_960L)
+              src.buffer.readUtf8(bytes)
+            }.orEmpty()
+          val ogMatch =
+            Regex(
+              "<meta[^>]+(?:property|name)=[\"'](?:og:title|twitter:title)[\"'][^>]+content=[\"']([^\"']+)[\"']",
+              RegexOption.IGNORE_CASE,
+            ).find(html)?.groupValues?.getOrNull(1)
+          val ogMatchAlt =
+            Regex(
+              "<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"'](?:og:title|twitter:title)[\"']",
+              RegexOption.IGNORE_CASE,
+            ).find(html)?.groupValues?.getOrNull(1)
+          val titleMatch =
+            Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE)
+              .find(html)?.groupValues?.getOrNull(1)
+          listOfNotNull(ogMatch, ogMatchAlt, titleMatch)
+            .map { cleanTitle(it) }
+            .firstOrNull { it.isNotBlank() }
+        }
+      }.getOrNull()
+    }
+
   companion object {
     const val LX_PARSER_PREFIX = "https://jx.lxyy.club/index.php?url="
     private const val MOBILE_UA =
