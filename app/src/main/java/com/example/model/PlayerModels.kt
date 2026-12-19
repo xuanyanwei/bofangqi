@@ -132,3 +132,11 @@ data class LastPlaybackSession(
   val media: VideoMedia,
   val episodeIndex: Int,
 )
+
+data class VideoPlatform(
+  val id: String,
+  val name: String,
+  val desc: String,
+  val urlPrefix: String,
+  val colorArgb: Long,
+)

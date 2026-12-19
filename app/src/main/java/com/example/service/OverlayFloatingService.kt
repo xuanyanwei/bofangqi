@@ -51,7 +51,10 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.MainActivity
@@ -76,6 +79,10 @@ class OverlayFloatingService : Service() {
     const val EXTRA_SPEED = "extra_speed"
     const val EXTRA_VOLUME = "extra_volume"
     const val EXTRA_WIDTH_DP = "extra_width_dp"
+    const val EXTRA_REFERER = "extra_referer"
+    const val EXTRA_ORIGIN = "extra_origin"
+    const val EXTRA_USER_AGENT = "extra_user_agent"
+    const val EXTRA_COOKIE = "extra_cookie"
 
     private const val NOTIFICATION_CHANNEL_ID = "cinema_overlay_channel"
     private const val NOTIFICATION_ID = 4102
@@ -99,6 +106,7 @@ class OverlayFloatingService : Service() {
       speed: Float,
       volume: Float,
       widthDp: Float,
+      streamHeaders: Map<String, String> = emptyMap(),
     ) {
       val intent =
         Intent(context, OverlayFloatingService::class.java).apply {
@@ -112,6 +120,14 @@ class OverlayFloatingService : Service() {
           putExtra(EXTRA_SPEED, speed)
           putExtra(EXTRA_VOLUME, volume)
           putExtra(EXTRA_WIDTH_DP, widthDp)
+          streamHeaders.entries.forEach { (k, v) ->
+            when {
+              k.equals("Referer", true) -> putExtra(EXTRA_REFERER, v)
+              k.equals("Origin", true) -> putExtra(EXTRA_ORIGIN, v)
+              k.equals("User-Agent", true) -> putExtra(EXTRA_USER_AGENT, v)
+              k.equals("Cookie", true) -> putExtra(EXTRA_COOKIE, v)
+            }
+          }
         }
       ContextCompat.startForegroundService(context, intent)
     }
@@ -146,6 +162,7 @@ class OverlayFloatingService : Service() {
   private var currentSpeed: Float = 1.0f
   private var currentVolume: Float = 0.7f
   private var currentWidthDp: Float = 260f
+  private var currentStreamHeaders: Map<String, String> = emptyMap()
   private var isViewAttached: Boolean = false
   private var isDestroyedFlag: Boolean = false
 
@@ -203,6 +220,13 @@ class OverlayFloatingService : Service() {
     currentPositionMs = intent?.getLongExtra(EXTRA_POSITION_MS, 0L) ?: 0L
     currentSpeed = intent?.getFloatExtra(EXTRA_SPEED, 1.0f) ?: 1.0f
     currentVolume = (intent?.getFloatExtra(EXTRA_VOLUME, 0.7f) ?: 0.7f).coerceIn(0f, 1f)
+    currentStreamHeaders =
+      buildMap {
+        intent?.getStringExtra(EXTRA_REFERER)?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+        intent?.getStringExtra(EXTRA_ORIGIN)?.takeIf { it.isNotBlank() }?.let { put("Origin", it) }
+        intent?.getStringExtra(EXTRA_USER_AGENT)?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+        intent?.getStringExtra(EXTRA_COOKIE)?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
+      }
     val maxW = computeMaxWidthDp()
     currentWidthDp = (intent?.getFloatExtra(EXTRA_WIDTH_DP, 260f) ?: 260f).coerceIn(MIN_WIDTH_DP, maxW)
 
@@ -504,13 +528,32 @@ class OverlayFloatingService : Service() {
     player.volume = currentVolume
     player.setPlaybackSpeed(currentSpeed)
     val itemBuilder = MediaItem.Builder().setUri(Uri.parse(currentStreamUrl))
-    if (currentStreamUrl.contains(".m3u8", ignoreCase = true)) {
-      itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-    }
-    if (currentPositionMs > 0L) {
-      player.setMediaItem(itemBuilder.build(), currentPositionMs)
+    if (currentStreamHeaders.isNotEmpty()) {
+      val dsFactory =
+        DefaultHttpDataSource.Factory()
+          .setAllowCrossProtocolRedirects(true)
+          .setDefaultRequestProperties(currentStreamHeaders)
+      val source =
+        if (currentStreamUrl.contains(".m3u8", ignoreCase = true)) {
+          itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+          HlsMediaSource.Factory(dsFactory).createMediaSource(itemBuilder.build())
+        } else {
+          ProgressiveMediaSource.Factory(dsFactory).createMediaSource(itemBuilder.build())
+        }
+      if (currentPositionMs > 0L) {
+        player.setMediaSource(source, currentPositionMs)
+      } else {
+        player.setMediaSource(source)
+      }
     } else {
-      player.setMediaItem(itemBuilder.build())
+      if (currentStreamUrl.contains(".m3u8", ignoreCase = true)) {
+        itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+      }
+      if (currentPositionMs > 0L) {
+        player.setMediaItem(itemBuilder.build(), currentPositionMs)
+      } else {
+        player.setMediaItem(itemBuilder.build())
+      }
     }
     player.prepare()
     player.playWhenReady = true

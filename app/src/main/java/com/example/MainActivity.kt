@@ -84,11 +84,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.model.VideoPlatform
 import com.example.service.OverlayFloatingService
 import com.example.service.OverlayFloatingState
 import com.example.ui.FloatingPlayerPlaceholderCard
 import com.example.ui.LowerContentTabs
 import com.example.ui.ParsingLinesSheet
+import com.example.ui.PlatformSearchBrowserDialog
 import com.example.ui.PlayerSettingsSheet
 import com.example.ui.PlayerUiState
 import com.example.ui.PlayerViewModel
@@ -135,6 +137,7 @@ fun CinemaPlayerApp(
   var showVideoInfo by remember { mutableStateOf(false) }
   var showFullscreenEpisodes by remember { mutableStateOf(false) }
   var showOverlayPermissionDialog by remember { mutableStateOf(false) }
+  var activePlatformSearch by remember { mutableStateOf<Pair<VideoPlatform, String>?>(null) }
   var skipNextAutoPip by remember { mutableStateOf(false) }
   val overlayRunning by OverlayFloatingState.isRunning.collectAsStateWithLifecycle()
 
@@ -178,6 +181,7 @@ fun CinemaPlayerApp(
       speed = state.settings.speed,
       volume = state.volume,
       widthDp = targetWidthDp,
+      streamHeaders = state.sniffedStreamHeaders,
     )
     activity.moveTaskToBack(true)
   }
@@ -406,6 +410,9 @@ fun CinemaPlayerApp(
                 onUpdateSearchQuery = viewModel::updateSearchQuery,
                 onExecuteSearch = viewModel::executeSearch,
                 onOpenSearchResult = viewModel::openSearchResult,
+                onOpenPlatformSearch = { platform, kw ->
+                  activePlatformSearch = platform to kw
+                },
               )
             }
           }
@@ -441,6 +448,9 @@ fun CinemaPlayerApp(
               onUpdateSearchQuery = viewModel::updateSearchQuery,
               onExecuteSearch = viewModel::executeSearch,
               onOpenSearchResult = viewModel::openSearchResult,
+              onOpenPlatformSearch = { platform, kw ->
+                activePlatformSearch = platform to kw
+              },
               modifier = Modifier.weight(1f),
             )
           }
@@ -489,6 +499,7 @@ fun CinemaPlayerApp(
             onResumeMemory = viewModel::resumeFromMemory,
             onDismissMemory = viewModel::dismissMemoryPrompt,
             onToggleWebParser = viewModel::setUseWebParser,
+            onStreamSniffed = viewModel::onWebStreamSniffed,
             onOpenSettingsSheet = { showPlayerSettings = true },
             onOpenVideoInfo = { showVideoInfo = true },
             onOpenFullscreenDrawer =
@@ -589,6 +600,18 @@ fun CinemaPlayerApp(
         ) {
           Text(stringResource(R.string.overlay_permission_cancel))
         }
+      },
+    )
+  }
+
+  activePlatformSearch?.let { (platform, kw) ->
+    PlatformSearchBrowserDialog(
+      platform = platform,
+      query = kw,
+      onDismiss = { activePlatformSearch = null },
+      onParseAndPlay = { videoUrl, title ->
+        activePlatformSearch = null
+        viewModel.openPlatformVideoWithLx(videoUrl, title)
       },
     )
   }

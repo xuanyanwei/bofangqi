@@ -436,7 +436,10 @@ class JiexiRepository {
     return sb.toString()
   }
 
-  suspend fun probeStreamPlayable(url: String): Boolean =
+  suspend fun probeStreamPlayable(
+    url: String,
+    headers: Map<String, String> = emptyMap(),
+  ): Boolean =
     withContext(Dispatchers.IO) {
       if (url.isBlank()) return@withContext false
       val probeClient =
@@ -446,13 +449,17 @@ class JiexiRepository {
           .readTimeout(5, TimeUnit.SECONDS)
           .build()
       runCatching {
-        val request =
+        val reqBuilder =
           Request.Builder()
             .url(url)
-            .header("User-Agent", MOBILE_UA)
+            .header("User-Agent", headers["User-Agent"] ?: MOBILE_UA)
             .header("Range", "bytes=0-1024")
-            .build()
-        probeClient.newCall(request).execute().use { response ->
+        headers.forEach { (k, v) ->
+          if (k.isNotBlank() && v.isNotBlank() && !k.equals("User-Agent", ignoreCase = true)) {
+            reqBuilder.header(k, v)
+          }
+        }
+        probeClient.newCall(reqBuilder.build()).execute().use { response ->
           if (!response.isSuccessful) return@use false
           val contentType = response.header("Content-Type").orEmpty().lowercase()
           if (contentType.contains("text/html")) return@use false

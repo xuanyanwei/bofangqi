@@ -12,7 +12,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.example.data.JiexiRepository
 import com.example.data.MediaCatalogDefaults
 import com.example.data.PreferencesRepository
@@ -64,6 +67,8 @@ data class PlayerUiState(
   val searchHistory: List<String> = emptyList(),
   val statusMessage: String? = null,
   val isLoadingPage: Boolean = false,
+  val sniffedStreamUrl: String? = null,
+  val sniffedStreamHeaders: Map<String, String> = emptyMap(),
 ) {
   val currentEpisode: EpisodeItem
     get() = media.episodes.getOrElse(currentEpisodeIndex) { media.episodes.first() }
@@ -112,7 +117,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   private var lastSavedProgressMs = 0L
   private var autocompleteJob: kotlinx.coroutines.Job? = null
   private var streamPrepareJob: kotlinx.coroutines.Job? = null
+  private var sniffProbeJob: kotlinx.coroutines.Job? = null
   private var autoFallbackWebActive = false
+  private val triedSniffedUrls = mutableSetOf<String>()
 
   private val playerListener =
     object : Player.Listener {
@@ -308,6 +315,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val episode = state.media.episodes.getOrNull(index) ?: return
 
     streamPrepareJob?.cancel()
+    sniffProbeJob?.cancel()
+    triedSniffedUrls.clear()
     autoFallbackWebActive = false
     introSkippedForCurrentEp = initialSeekMs != null
     outroTriggeredForCurrentEp = false
@@ -321,6 +330,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         durationMs = 0L,
         isBuffering = !it.settings.useWebParser,
         memoryResumePositionMs = null,
+        sniffedStreamUrl = null,
+        sniffedStreamHeaders = emptyMap(),
       )
     }
 
@@ -519,9 +530,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun setUseWebParser(useWeb: Boolean) {
-    val currentEp = _uiState.value.currentEpisode
+    val state = _uiState.value
+    val currentEp = state.currentEpisode
+    if (!useWeb && currentEp.streamUrl.isBlank() && !state.sniffedStreamUrl.isNullOrBlank()) {
+      switchToSniffedNativePlayer()
+      return
+    }
     if (!useWeb && currentEp.streamUrl.isBlank()) {
-      showStatus("当前搜索剧集暂无直连HLS地址，保持网页解析内核")
+      showStatus("暂未提取到直连地址，继续使用网页解析播放")
       return
     }
     autoFallbackWebActive = false
@@ -532,6 +548,120 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     } else {
       selectEpisode(_uiState.value.currentEpisodeIndex, autoPlay = true)
     }
+  }
+
+  fun openPlatformVideoWithLx(videoUrl: String, title: String) {
+    val cleanUrl = videoUrl.trim()
+    if (cleanUrl.isBlank()) return
+    val lxUrl =
+      if (cleanUrl.startsWith(JiexiRepository.LX_PARSER_PREFIX)) cleanUrl
+      else "${JiexiRepository.LX_PARSER_PREFIX}${java.net.URLEncoder.encode(cleanUrl, "UTF-8")}"
+    val cleanName = title.trim().ifBlank { "LX解析播放" }
+    val id = "lx_${lxUrl.hashCode()}"
+    val media =
+      VideoMedia(
+        id = id,
+        title = cleanName,
+        pageUrl = lxUrl,
+        danmakuId = id,
+        sources = listOf(com.example.model.SourceFlag("lx", "LX解析")),
+        selectedSourceIndex = 0,
+        episodes =
+          listOf(
+            EpisodeItem(
+              index = 0,
+              title = "正片",
+              streamUrl = "",
+              webPlayUrl = lxUrl,
+            )
+          ),
+        viewerCount = 1,
+      )
+    streamPrepareJob?.cancel()
+    sniffProbeJob?.cancel()
+    triedSniffedUrls.clear()
+    autoFallbackWebActive = true
+    exoPlayer.stop()
+    _uiState.update {
+      it.copy(
+        media = media,
+        currentEpisodeIndex = 0,
+        episodeProgressMap = emptyMap(),
+        playerError = null,
+        isBuffering = false,
+        sniffedStreamUrl = null,
+        sniffedStreamHeaders = emptyMap(),
+        settings = it.settings.copy(useWebParser = true, selectedLineId = "lx"),
+      )
+    }
+    viewModelScope.launch {
+      prefsRepo.saveLastPlaybackSession(media, 0)
+    }
+    showStatus("正在通过 LX解析加载，检测到直链后自动切至原生播放")
+  }
+
+  fun onWebStreamSniffed(streamUrl: String, headers: Map<String, String>) {
+    if (!_uiState.value.settings.useWebParser) return
+    if (!triedSniffedUrls.add(streamUrl)) return
+
+    _uiState.update {
+      it.copy(
+        sniffedStreamUrl = streamUrl,
+        sniffedStreamHeaders = headers,
+      )
+    }
+
+    // Automatically probe & hand off to native ExoPlayer when the stream is directly playable
+    sniffProbeJob?.cancel()
+    sniffProbeJob =
+      viewModelScope.launch {
+        val ok = jiexiRepo.probeStreamPlayable(streamUrl, headers)
+        if (ok &&
+          _uiState.value.settings.useWebParser &&
+          !com.example.service.OverlayFloatingState.isRunning.value
+        ) {
+          playNativeStreamWithHeaders(streamUrl, headers)
+          showStatus("已提取视频直链，已切换至原生播放器")
+        }
+      }
+  }
+
+  fun switchToSniffedNativePlayer() {
+    val state = _uiState.value
+    val url = state.sniffedStreamUrl ?: return
+    playNativeStreamWithHeaders(url, state.sniffedStreamHeaders)
+  }
+
+  private fun playNativeStreamWithHeaders(streamUrl: String, headers: Map<String, String>) {
+    autoFallbackWebActive = false
+    val updatedEp = _uiState.value.currentEpisode.copy(streamUrl = streamUrl)
+    val updatedEpisodes =
+      _uiState.value.media.episodes.map { ep ->
+        if (ep.index == updatedEp.index) updatedEp else ep
+      }
+    _uiState.update { state ->
+      state.copy(
+        media = state.media.copy(episodes = updatedEpisodes),
+        settings = state.settings.copy(useWebParser = false),
+        isBuffering = true,
+        playerError = null,
+      )
+    }
+    val dataSourceFactory =
+      DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
+        .setDefaultRequestProperties(headers)
+    val itemBuilder = MediaItem.Builder().setUri(Uri.parse(streamUrl))
+    if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+      itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+      val source = HlsMediaSource.Factory(dataSourceFactory).createMediaSource(itemBuilder.build())
+      exoPlayer.setMediaSource(source)
+    } else {
+      val source = ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(itemBuilder.build())
+      exoPlayer.setMediaSource(source)
+    }
+    exoPlayer.prepare()
+    exoPlayer.playWhenReady = true
   }
 
   fun selectParsingLine(lineId: String) {

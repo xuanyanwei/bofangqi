@@ -4,9 +4,14 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -130,6 +135,7 @@ fun VideoPlayerStage(
   onResumeMemory: () -> Unit,
   onDismissMemory: () -> Unit,
   onToggleWebParser: (Boolean) -> Unit,
+  onStreamSniffed: (String, Map<String, String>) -> Unit = { _, _ -> },
   onOpenSettingsSheet: () -> Unit,
   onOpenVideoInfo: () -> Unit,
   onOpenFullscreenDrawer: (() -> Unit)?,
@@ -198,6 +204,7 @@ fun VideoPlayerStage(
         lineId = uiState.settings.selectedLineId,
         isFullViewport = isAnyFullscreen,
         webObjectFit = fillMode.webObjectFit,
+        onStreamSniffed = onStreamSniffed,
         modifier = Modifier.fillMaxSize(),
       )
     } else {
@@ -561,7 +568,9 @@ fun VideoPlayerStage(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (uiState.currentEpisode.streamUrl.isNotBlank()) {
+            val hasNativeStream =
+              uiState.currentEpisode.streamUrl.isNotBlank() || !uiState.sniffedStreamUrl.isNullOrBlank()
+            if (hasNativeStream) {
               Surface(
                 onClick = { onToggleWebParser(false) },
                 color = CinemaCyan,
@@ -569,8 +578,8 @@ fun VideoPlayerStage(
                 modifier = Modifier.testTag("btn_back_native_hls"),
               ) {
                 Text(
-                  "切回原生HLS播放器",
-                  color = Color.White,
+                  "切至原生播放器",
+                  color = Color(0xFF061018),
                   style = MaterialTheme.typography.labelSmall,
                   modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
@@ -932,6 +941,7 @@ private fun WebParserVideoView(
   lineId: String,
   isFullViewport: Boolean,
   webObjectFit: String,
+  onStreamSniffed: (String, Map<String, String>) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -940,6 +950,9 @@ private fun WebParserVideoView(
   var lastInjectedStyleKey by remember { mutableStateOf<String?>(null) }
   val latestFullViewport by rememberUpdatedState(isFullViewport)
   val latestWebObjectFit by rememberUpdatedState(webObjectFit)
+  val latestOnStreamSniffed by rememberUpdatedState(onStreamSniffed)
+  val mainHandler = remember { Handler(Looper.getMainLooper()) }
+  val reportedStreams = remember(url, lineId) { mutableSetOf<String>() }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -989,6 +1002,34 @@ private fun WebParserVideoView(
               ): Boolean {
                 val scheme = request?.url?.scheme?.lowercase()
                 return scheme != "http" && scheme != "https"
+              }
+
+              override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+              ): WebResourceResponse? {
+                val reqUrl = request?.url?.toString().orEmpty()
+                if (looksLikeSniffableStreamUrl(reqUrl)) {
+                  val shouldReport = synchronized(reportedStreams) { reportedStreams.add(reqUrl) }
+                  if (shouldReport) {
+                    val capturedHeaders = buildMap {
+                      request?.requestHeaders?.forEach { (k, v) ->
+                        if (k.equals("Referer", true) ||
+                          k.equals("Origin", true) ||
+                          k.equals("User-Agent", true)
+                        ) {
+                          put(k, v)
+                        }
+                      }
+                      runCatching { CookieManager.getInstance().getCookie(reqUrl) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { put("Cookie", it) }
+                    }
+                    mainHandler.post { latestOnStreamSniffed(reqUrl, capturedHeaders) }
+                  }
+                }
+                return super.shouldInterceptRequest(view, request)
               }
 
               override fun onPageFinished(view: WebView?, loadedUrl: String?) {
@@ -1105,6 +1146,35 @@ private fun injectWebFullscreenStyle(
       """.trimIndent()
     }
   webView.evaluateJavascript(js, null)
+}
+
+private fun looksLikeSniffableStreamUrl(rawUrl: String): Boolean {
+  if (rawUrl.isBlank()) return false
+  val lower = rawUrl.lowercase()
+  if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+  val path = lower.substringBefore('?').substringBefore('#')
+  if (path.endsWith(".ts") ||
+    path.endsWith(".m4s") ||
+    path.endsWith(".js") ||
+    path.endsWith(".css") ||
+    path.endsWith(".png") ||
+    path.endsWith(".jpg") ||
+    path.endsWith(".jpeg") ||
+    path.endsWith(".webp") ||
+    path.endsWith(".gif") ||
+    path.endsWith(".svg") ||
+    path.endsWith(".woff") ||
+    path.endsWith(".woff2")
+  ) {
+    return false
+  }
+  if (lower.contains("favicon") || lower.contains("/ad/") || lower.contains("hm.baidu")) {
+    return false
+  }
+  return path.endsWith(".m3u8") ||
+    lower.contains(".m3u8?") ||
+    path.endsWith(".mp4") ||
+    lower.contains(".mp4?")
 }
 
 private tailrec fun Context.findActivity(): Activity? =

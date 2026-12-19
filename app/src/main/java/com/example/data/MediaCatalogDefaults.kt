@@ -138,6 +138,52 @@ object MediaCatalogDefaults {
     )
   }
 
+  val videoPlatforms: List<com.example.model.VideoPlatform> =
+    listOf(
+      com.example.model.VideoPlatform(
+        id = "qq",
+        name = "腾讯视频",
+        desc = "电视剧 · 电影 · 综艺",
+        urlPrefix = "https://v.qq.com/x/search/?q=",
+        colorArgb = 0xFF006EFF,
+      ),
+      com.example.model.VideoPlatform(
+        id = "iqiyi",
+        name = "爱奇艺",
+        desc = "电视剧 · 独播剧集",
+        urlPrefix = "https://so.iqiyi.com/so/q_",
+        colorArgb = 0xFF00AA3C,
+      ),
+      com.example.model.VideoPlatform(
+        id = "youku",
+        name = "优酷",
+        desc = "电视剧 · 电影 · 动漫",
+        urlPrefix = "https://so.youku.com/search_video/q_",
+        colorArgb = 0xFF14A0DC,
+      ),
+      com.example.model.VideoPlatform(
+        id = "bilibili",
+        name = "B站",
+        desc = "番剧 · 影视 · 纪录片",
+        urlPrefix = "https://search.bilibili.com/all?keyword=",
+        colorArgb = 0xFFFB7299,
+      ),
+      com.example.model.VideoPlatform(
+        id = "mgtv",
+        name = "芒果TV",
+        desc = "综艺 · 电视剧",
+        urlPrefix = "https://so.mgtv.com/so/k-",
+        colorArgb = 0xFFFF8C00,
+      ),
+      com.example.model.VideoPlatform(
+        id = "cctv",
+        name = "央视网",
+        desc = "CCTV 节目 · 经典剧集",
+        urlPrefix = "https://search.cctv.com/search.php?qtext=",
+        colorArgb = 0xFFC82828,
+      ),
+    )
+
   val hotSearchSuggestions: List<String> =
-    listOf("神探狄仁杰1", "神探狄仁杰2", "神探狄仁杰3", "大宋提刑官", "琅琊榜", "庆余年")
+    listOf("我是刑警", "神探狄仁杰", "大唐狄公案", "神探狄仁杰1", "琅琊榜", "庆余年")
 }

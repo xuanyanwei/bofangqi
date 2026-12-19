@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
@@ -59,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +71,7 @@ import com.example.R
 import com.example.data.MediaCatalogDefaults
 import com.example.model.EpisodeItem
 import com.example.model.SearchResultItem
+import com.example.model.VideoPlatform
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -168,6 +171,7 @@ fun LowerContentTabs(
   onUpdateSearchQuery: (String) -> Unit,
   onExecuteSearch: (String?) -> Unit,
   onOpenSearchResult: (SearchResultItem) -> Unit,
+  onOpenPlatformSearch: (VideoPlatform, String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -214,6 +218,7 @@ fun LowerContentTabs(
             onUpdateSearchQuery = onUpdateSearchQuery,
             onExecuteSearch = onExecuteSearch,
             onOpenSearchResult = onOpenSearchResult,
+            onOpenPlatformSearch = onOpenPlatformSearch,
           )
       }
     }
@@ -340,6 +345,7 @@ private fun SearchTabContent(
   onUpdateSearchQuery: (String) -> Unit,
   onExecuteSearch: (String?) -> Unit,
   onOpenSearchResult: (SearchResultItem) -> Unit,
+  onOpenPlatformSearch: (VideoPlatform, String) -> Unit,
 ) {
   LazyColumn(
     contentPadding = PaddingValues(16.dp),
@@ -462,6 +468,85 @@ private fun SearchTabContent(
                       .clickable { onOpenSearchResult(res) }
                       .testTag("search_result_$idx"),
                 )
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 6-platform official search -> opens in-app browser -> one-tap LX解析 + native stream sniffer
+    item {
+      OutlinedCard(shape = RoundedCornerShape(16.dp)) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("选择平台搜索 · LX解析播放", style = MaterialTheme.typography.titleMedium)
+            Text(
+              "输入片名后点平台，在应用内选剧集并调用 jx.lxyy.club 解析（优先自动提取直链原生播放）",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          val rows = MediaCatalogDefaults.videoPlatforms.chunked(2)
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            rows.forEach { pair ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                pair.forEach { platform ->
+                  Surface(
+                    onClick = {
+                      val kw =
+                        uiState.searchQuery.trim().ifBlank {
+                          MediaCatalogDefaults.hotSearchSuggestions.first()
+                        }
+                      onOpenPlatformSearch(platform, kw)
+                    },
+                    color = Color(platform.colorArgb),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier =
+                      Modifier.weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("btn_platform_${platform.id}"),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = platform.name,
+                          color = Color.White,
+                          style = MaterialTheme.typography.labelLarge,
+                          fontWeight = FontWeight.Bold,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                          text = platform.desc,
+                          color = Color.White.copy(alpha = 0.85f),
+                          style = MaterialTheme.typography.labelSmall,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                      Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(18.dp),
+                      )
+                    }
+                  }
+                }
+                if (pair.size == 1) {
+                  Spacer(Modifier.weight(1f))
+                }
               }
             }
           }
