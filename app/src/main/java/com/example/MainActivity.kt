@@ -20,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,21 +38,29 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -568,6 +577,8 @@ fun CinemaPlayerApp(
         viewModel.selectEpisode(idx, autoPlay = true)
         showFullscreenEpisodes = false
       },
+      onSelectSource = viewModel::selectSourceFlag,
+      onQuickMatchEpisodes = viewModel::quickMatchEpisodes,
       onDismiss = { showFullscreenEpisodes = false },
     )
   }
@@ -622,8 +633,19 @@ fun CinemaPlayerApp(
 private fun FullscreenEpisodeSheet(
   uiState: PlayerUiState,
   onSelectEpisode: (Int) -> Unit,
+  onSelectSource: (Int) -> Unit,
+  onQuickMatchEpisodes: (String) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  var matchKeyword by remember(uiState.media.id) {
+    mutableStateOf(
+      uiState.searchQuery.ifBlank {
+        if (com.example.ui.PlatformEpisodeExtractor.isGenericTitle(uiState.media.title)) ""
+        else uiState.media.title
+      }
+    )
+  }
+
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -635,7 +657,59 @@ private fun FullscreenEpisodeSheet(
       Text(
         "选集 · ${uiState.media.title} (${uiState.media.episodes.size}集)",
         style = MaterialTheme.typography.titleLarge,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
+
+      if (uiState.media.sources.size > 1) {
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          uiState.media.sources.forEachIndexed { idx, src ->
+            FilterChip(
+              selected = uiState.media.selectedSourceIndex == idx,
+              onClick = { onSelectSource(idx) },
+              label = { Text(src.name) },
+              modifier = Modifier.testTag("fs_chip_source_${src.id}"),
+            )
+          }
+        }
+      }
+
+      if (uiState.media.episodes.size <= 1) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedTextField(
+            value = matchKeyword,
+            onValueChange = { matchKeyword = it },
+            placeholder = { Text("输入片名一键匹配完整选集") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onQuickMatchEpisodes(matchKeyword) }),
+            modifier = Modifier.weight(1f).testTag("fs_input_match_episodes"),
+          )
+          Button(
+            onClick = { onQuickMatchEpisodes(matchKeyword) },
+            enabled = matchKeyword.trim().length >= 2 && !uiState.isMatchingEpisodes,
+            modifier = Modifier.testTag("fs_btn_match_episodes"),
+          ) {
+            if (uiState.isMatchingEpisodes) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+              )
+            } else {
+              Text("匹配")
+            }
+          }
+        }
+      }
+
       LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 100.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -135,7 +135,7 @@ fun VideoPlayerStage(
   onResumeMemory: () -> Unit,
   onDismissMemory: () -> Unit,
   onToggleWebParser: (Boolean) -> Unit,
-  onStreamSniffed: (String, Map<String, String>) -> Unit = { _, _ -> },
+  onStreamSniffed: (String, Map<String, String>, String?) -> Unit = { _, _, _ -> },
   onOpenSettingsSheet: () -> Unit,
   onOpenVideoInfo: () -> Unit,
   onOpenFullscreenDrawer: (() -> Unit)?,
@@ -1167,7 +1167,7 @@ private fun WebParserVideoView(
   lineId: String,
   isFullViewport: Boolean,
   webObjectFit: String,
-  onStreamSniffed: (String, Map<String, String>) -> Unit,
+  onStreamSniffed: (String, Map<String, String>, String?) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -1252,7 +1252,34 @@ private fun WebParserVideoView(
                         ?.takeIf { it.isNotBlank() }
                         ?.let { put("Cookie", it) }
                     }
-                    mainHandler.post { latestOnStreamSniffed(reqUrl, capturedHeaders) }
+                    mainHandler.post {
+                      val wv = webViewRef
+                      if (wv != null) {
+                        val js =
+                          """
+                          (function(){
+                            var t='';
+                            try {
+                              var sel=document.querySelector('[class*="selected"] [class*="title"], [class*="active"] [class*="title"], .film-title, h1, h2');
+                              if(sel) t=(sel.innerText||sel.textContent||'').trim();
+                              if(!t) t=document.title||'';
+                            } catch(e){}
+                            return t;
+                          })();
+                          """.trimIndent()
+                        wv.evaluateJavascript(js) { raw ->
+                          val parsed =
+                            runCatching {
+                              if (raw.isNullOrBlank() || raw == "null") null
+                              else org.json.JSONTokener(raw).nextValue()?.toString()?.trim()
+                            }.getOrNull()
+                          val cleaned = parsed?.let { PlatformEpisodeExtractor.cleanDramaName(it) }
+                          latestOnStreamSniffed(reqUrl, capturedHeaders, cleaned?.takeIf { it.isNotBlank() })
+                        }
+                      } else {
+                        latestOnStreamSniffed(reqUrl, capturedHeaders, null)
+                      }
+                    }
                   }
                 }
                 return super.shouldInterceptRequest(view, request)

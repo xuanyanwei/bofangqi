@@ -27,6 +27,8 @@ object PlatformEpisodeExtractor {
       "央视网",
       "cctv",
       "lx解析播放",
+      "lx解析播放器",
+      "解析播放器",
       "首页",
       "搜索",
       "视频",

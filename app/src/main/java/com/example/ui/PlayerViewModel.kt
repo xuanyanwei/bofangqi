@@ -69,6 +69,7 @@ data class PlayerUiState(
   val isLoadingPage: Boolean = false,
   val sniffedStreamUrl: String? = null,
   val sniffedStreamHeaders: Map<String, String> = emptyMap(),
+  val isMatchingEpisodes: Boolean = false,
 ) {
   val currentEpisode: EpisodeItem
     get() = media.episodes.getOrElse(currentEpisodeIndex) { media.episodes.first() }
@@ -227,7 +228,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       val lastSession = prefsRepo.loadLastPlaybackSession()
       if (lastSession != null) {
-        val media = lastSession.media
+        val rawMedia = lastSession.media
+        val sanitizedTitle =
+          if (PlatformEpisodeExtractor.isGenericTitle(rawMedia.title)) "LX解析播放"
+          else rawMedia.title
+        val media =
+          if (sanitizedTitle != rawMedia.title) rawMedia.copy(title = sanitizedTitle)
+          else rawMedia
         val progressMap = prefsRepo.getAllEpisodeProgress(media.id, media.episodes.size)
         val epIndex = lastSession.episodeIndex.coerceIn(0, media.episodes.lastIndex)
         val savedPos = progressMap[epIndex] ?: 0L
@@ -754,15 +761,49 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
       }
   }
 
-  fun onWebStreamSniffed(streamUrl: String, headers: Map<String, String>) {
+  fun onWebStreamSniffed(
+    streamUrl: String,
+    headers: Map<String, String>,
+    detectedTitle: String? = null,
+  ) {
     if (!_uiState.value.settings.useWebParser) return
     if (!triedSniffedUrls.add(streamUrl)) return
 
-    _uiState.update {
-      it.copy(
+    val validDetected =
+      detectedTitle
+        ?.let { PlatformEpisodeExtractor.cleanDramaName(it) }
+        ?.takeIf { it.length >= 2 && !PlatformEpisodeExtractor.isGenericTitle(it) }
+
+    _uiState.update { state ->
+      val nextMedia =
+        if (validDetected != null && PlatformEpisodeExtractor.isGenericTitle(state.media.title)) {
+          state.media.copy(title = validDetected)
+        } else {
+          state.media
+        }
+      state.copy(
+        media = nextMedia,
         sniffedStreamUrl = streamUrl,
         sniffedStreamHeaders = headers,
       )
+    }
+
+    // If still on a single episode, automatically try matching full episode list in background
+    val snapshot = _uiState.value
+    if (snapshot.media.episodes.size <= 1) {
+      val terms =
+        listOfNotNull(
+          validDetected,
+          snapshot.media.title.takeIf { !PlatformEpisodeExtractor.isGenericTitle(it) },
+          PlatformEpisodeExtractor.cleanDramaName(snapshot.searchQuery).takeIf { it.isNotBlank() },
+        ).filter { it.length >= 2 }.distinct()
+      if (terms.isNotEmpty() && episodeMatchJob?.isActive != true) {
+        matchRemoteEpisodesInBackground(
+          targetMediaId = snapshot.media.id,
+          searchTerms = terms,
+          promoteIfSingleEpisode = true,
+        )
+      }
     }
 
     // Automatically probe & hand off to native ExoPlayer when the stream is directly playable
@@ -777,6 +818,88 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
           playNativeStreamWithHeaders(streamUrl, headers)
           showStatus("已提取视频直链，已切换至原生播放器")
         }
+      }
+  }
+
+  fun quickMatchEpisodes(keyword: String) {
+    val clean = PlatformEpisodeExtractor.cleanDramaName(keyword).ifBlank { keyword.trim() }
+    if (clean.length < 2) {
+      showStatus("请输入至少 2 个字的片名")
+      return
+    }
+    val currentMediaId = _uiState.value.media.id
+    episodeMatchJob?.cancel()
+    _uiState.update { it.copy(isMatchingEpisodes = true, searchQuery = clean) }
+    episodeMatchJob =
+      viewModelScope.launch {
+        val searchResults = jiexiRepo.searchVideos(clean).getOrNull().orEmpty()
+        if (searchResults.isEmpty()) {
+          _uiState.update { it.copy(isMatchingEpisodes = false) }
+          showStatus("未找到《$clean》的完整选集，请检查片名")
+          return@launch
+        }
+        val normalizedTarget = clean.lowercase().replace(Regex("\\s+"), "")
+        val ranked =
+          searchResults
+            .sortedByDescending { item ->
+              val t = item.title.lowercase().replace(Regex("\\s+"), "")
+              when {
+                t == normalizedTarget -> 100
+                t.startsWith(normalizedTarget) -> 80
+                t.contains(normalizedTarget) -> 50
+                else -> 10
+              }
+            }
+            .take(3)
+
+        var matchedShowTitle: String? = null
+        val extraSources = mutableListOf<com.example.model.SourceFlag>()
+        for (cand in ranked) {
+          val loaded = jiexiRepo.loadMediaFromPageUrl(cand.pageUrl, cand.title).getOrNull() ?: continue
+          val bestGroup = loaded.sources.maxByOrNull { it.episodes.size } ?: continue
+          if (bestGroup.episodes.size > 1) {
+            if (matchedShowTitle == null && !PlatformEpisodeExtractor.isGenericTitle(loaded.title)) {
+              matchedShowTitle = loaded.title
+            }
+            val cleanFlag = bestGroup.name.substringBefore("·").ifBlank { cand.sourceLabel }
+            extraSources.add(
+              bestGroup.copy(
+                id = "${bestGroup.id}_${cand.vodId}",
+                name = "$cleanFlag(${bestGroup.episodes.size}集)",
+              )
+            )
+          }
+        }
+        if (extraSources.isEmpty()) {
+          _uiState.update { it.copy(isMatchingEpisodes = false) }
+          showStatus("未找到《$clean》的多集片源")
+          return@launch
+        }
+
+        val bestNewSource = extraSources.maxBy { it.episodes.size }
+        var savedMedia: VideoMedia? = null
+        _uiState.update { state ->
+          if (state.media.id != currentMediaId) return@update state.copy(isMatchingEpisodes = false)
+          val merged = (state.media.sources + extraSources).distinctBy { it.name }
+          val bestIdx = merged.indexOfFirst { it.id == bestNewSource.id }.coerceAtLeast(0)
+          val nextEpisodes = merged[bestIdx].episodes
+          val nextTitle = matchedShowTitle ?: clean
+          val nextMedia =
+            state.media.copy(
+              title = nextTitle,
+              sources = merged,
+              selectedSourceIndex = bestIdx,
+              episodes = nextEpisodes,
+            )
+          savedMedia = nextMedia
+          state.copy(
+            media = nextMedia,
+            currentEpisodeIndex = state.currentEpisodeIndex.coerceIn(0, (nextEpisodes.size - 1).coerceAtLeast(0)),
+            isMatchingEpisodes = false,
+          )
+        }
+        savedMedia?.let { prefsRepo.saveLastPlaybackSession(it, _uiState.value.currentEpisodeIndex) }
+        showStatus("已匹配《${matchedShowTitle ?: clean}》（${bestNewSource.episodes.size}集），点选集即可播放")
       }
   }
 
