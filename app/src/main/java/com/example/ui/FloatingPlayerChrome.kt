@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.ButtonDefaults
@@ -48,7 +49,9 @@ import com.example.ui.theme.CinemaCyan
 fun FloatingPlayerPlaceholderCard(
   title: String,
   episodeTitle: String,
+  isOverlayRunning: Boolean = false,
   onRestore: () -> Unit,
+  onOpenSystemOverlay: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Surface(
@@ -71,7 +74,11 @@ fun FloatingPlayerPlaceholderCard(
       )
       Spacer(Modifier.height(8.dp))
       Text(
-        text = stringResource(R.string.floating_window_active),
+        text =
+          stringResource(
+            if (isOverlayRunning) R.string.floating_window_overlay_running
+            else R.string.floating_window_active
+          ),
         color = Color.White,
         style = MaterialTheme.typography.labelLarge,
       )
@@ -83,18 +90,35 @@ fun FloatingPlayerPlaceholderCard(
         maxLines = 1,
       )
       Spacer(Modifier.height(10.dp))
-      FilledTonalButton(
-        onClick = onRestore,
-        colors =
-          ButtonDefaults.filledTonalButtonColors(
-            containerColor = CinemaCyan.copy(alpha = 0.2f),
-            contentColor = CinemaCyan,
-          ),
-        modifier = Modifier.testTag("btn_placeholder_restore"),
-      ) {
-        Icon(Icons.Default.OpenInFull, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.size(6.dp))
-        Text(stringResource(R.string.floating_window_restore))
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(
+          onClick = onRestore,
+          colors =
+            ButtonDefaults.filledTonalButtonColors(
+              containerColor = CinemaCyan.copy(alpha = 0.2f),
+              contentColor = CinemaCyan,
+            ),
+          modifier = Modifier.testTag("btn_placeholder_restore"),
+        ) {
+          Icon(Icons.Default.OpenInFull, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.size(6.dp))
+          Text(stringResource(R.string.floating_window_restore))
+        }
+        if (!isOverlayRunning) {
+          FilledTonalButton(
+            onClick = onOpenSystemOverlay,
+            colors =
+              ButtonDefaults.filledTonalButtonColors(
+                containerColor = Color.White.copy(alpha = 0.12f),
+                contentColor = Color.White,
+              ),
+            modifier = Modifier.testTag("btn_placeholder_system_overlay"),
+          ) {
+            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(6.dp))
+            Text(stringResource(R.string.floating_window_system_overlay))
+          }
+        }
       }
     }
   }
@@ -108,6 +132,7 @@ fun FloatingPlayerTopBar(
   onDragMove: (Float, Float) -> Unit,
   onShrink: () -> Unit,
   onExpand: () -> Unit,
+  onOpenSystemOverlay: () -> Unit,
   onEnterSystemPip: () -> Unit,
   onRestore: () -> Unit,
   modifier: Modifier = Modifier,
@@ -126,7 +151,7 @@ fun FloatingPlayerTopBar(
           }
         },
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceEvenly,
+    horizontalArrangement = Arrangement.SpaceBetween,
   ) {
     IconButton(
       onClick = onShrink,
@@ -154,6 +179,18 @@ fun FloatingPlayerTopBar(
       )
     }
 
+    IconButton(
+      onClick = onOpenSystemOverlay,
+      modifier = Modifier.size(48.dp).testTag("btn_floating_system_overlay"),
+    ) {
+      Icon(
+        imageVector = Icons.Default.OpenInNew,
+        contentDescription = stringResource(R.string.floating_window_system_overlay),
+        tint = CinemaCyan,
+        modifier = Modifier.size(18.dp),
+      )
+    }
+
     if (pipSupported) {
       IconButton(
         onClick = onEnterSystemPip,
@@ -162,7 +199,7 @@ fun FloatingPlayerTopBar(
         Icon(
           imageVector = Icons.Default.PictureInPictureAlt,
           contentDescription = stringResource(R.string.floating_window_system_pip),
-          tint = CinemaCyan,
+          tint = Color.White,
           modifier = Modifier.size(18.dp),
         )
       }

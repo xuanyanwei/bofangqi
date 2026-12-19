@@ -1,17 +1,22 @@
 package com.example
 
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -43,6 +48,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +57,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -72,6 +80,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -87,6 +96,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.service.OverlayFloatingService
+import com.example.service.OverlayFloatingState
 import com.example.ui.FloatingPlayerPlaceholderCard
 import com.example.ui.FloatingPlayerTopBar
 import com.example.ui.FloatingResizeCornerHandle
@@ -153,20 +164,109 @@ fun CinemaPlayerApp(
   var showParsingLines by remember { mutableStateOf(false) }
   var showVideoInfo by remember { mutableStateOf(false) }
   var showFullscreenEpisodes by remember { mutableStateOf(false) }
+  var showOverlayPermissionDialog by remember { mutableStateOf(false) }
+  var skipNextAutoPip by remember { mutableStateOf(false) }
+  val overlayRunning by OverlayFloatingState.isRunning.collectAsStateWithLifecycle()
 
   val pipSupported = remember(activity) {
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
       activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
   }
 
-  // Save progress on pause/stop and pause ExoPlayer if app goes to background (not in PiP mode)
+  val startOverlayServiceAction: () -> Unit = {
+    viewModel.saveCurrentProgressNow()
+    val state = uiState
+    val ep = state.currentEpisode
+    val posMs =
+      if (!state.settings.useWebParser) {
+        viewModel.exoPlayer.currentPosition.coerceAtLeast(state.currentPositionMs)
+      } else {
+        state.currentPositionMs
+      }
+    skipNextAutoPip = true
+    viewModel.exoPlayer.pause()
+    isLandscapeFullscreen = false
+    isPageFullscreen = false
+    isFloatingWindow = true
+    OverlayFloatingService.start(
+      context = activity,
+      title = state.media.title,
+      episodeTitle = ep.title,
+      streamUrl = ep.streamUrl,
+      webPlayUrl = ep.webPlayUrl.ifBlank { state.media.pageUrl },
+      useWebParser = state.settings.useWebParser || ep.streamUrl.isBlank(),
+      positionMs = posMs,
+      speed = state.settings.speed,
+      volume = state.volume,
+      widthDp = floatingWidthDp.coerceAtLeast(248f),
+    )
+    activity.moveTaskToBack(true)
+  }
+
+  val overlayPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+      if (Settings.canDrawOverlays(activity)) {
+        startOverlayServiceAction()
+      } else {
+        viewModel.showStatus("未开启悬浮窗权限，可继续使用软件内悬浮窗")
+      }
+    }
+
+  val requestSystemOverlayAction: () -> Unit = {
+    if (Settings.canDrawOverlays(activity)) {
+      startOverlayServiceAction()
+    } else {
+      showOverlayPermissionDialog = true
+    }
+  }
+
+  // Sync playback position, width, and resume state when system overlay closes
+  LaunchedEffect(overlayRunning) {
+    if (!overlayRunning) {
+      val sync = OverlayFloatingState.consumePendingSync()
+      if (sync != null) {
+        floatingWidthDp = sync.widthDp.coerceIn(248f, 600f)
+        viewModel.setFloatingWindowWidthDp(sync.widthDp)
+        if (!sync.useWebParser) {
+          if (sync.positionMs > 0L) {
+            viewModel.exoPlayer.seekTo(sync.positionMs)
+          }
+          if (sync.wasPlaying && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            viewModel.exoPlayer.play()
+          }
+        }
+      }
+    }
+  }
+
+  // Save progress on pause/stop, close overlay when returning, and pause ExoPlayer in background
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
+        Lifecycle.Event.ON_RESUME -> {
+          skipNextAutoPip = false
+          if (OverlayFloatingState.isRunning.value) {
+            OverlayFloatingService.stop(activity)
+          } else {
+            val sync = OverlayFloatingState.consumePendingSync()
+            if (sync != null) {
+              floatingWidthDp = sync.widthDp.coerceIn(248f, 600f)
+              viewModel.setFloatingWindowWidthDp(sync.widthDp)
+              if (!sync.useWebParser) {
+                if (sync.positionMs > 0L) {
+                  viewModel.exoPlayer.seekTo(sync.positionMs)
+                }
+                if (sync.wasPlaying) {
+                  viewModel.exoPlayer.play()
+                }
+              }
+            }
+          }
+        }
         Lifecycle.Event.ON_PAUSE -> viewModel.saveCurrentProgressNow()
         Lifecycle.Event.ON_STOP -> {
           viewModel.saveCurrentProgressNow()
-          if (!activity.isInPictureInPictureMode) {
+          if (!activity.isInPictureInPictureMode && !OverlayFloatingState.isRunning.value) {
             viewModel.exoPlayer.pause()
           }
         }
@@ -188,7 +288,8 @@ fun CinemaPlayerApp(
 
   // Keep PictureInPictureParams synced with player bounds & playback state
   if (pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-    val autoEnterPip = uiState.isPlaying && !uiState.settings.useWebParser
+    val autoEnterPip =
+      uiState.isPlaying && !uiState.settings.useWebParser && !overlayRunning && !skipNextAutoPip
     val aspect =
       computeSafePipAspectRatio(
         width = uiState.videoWidth,
@@ -322,11 +423,18 @@ fun CinemaPlayerApp(
               verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
               Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                if (isFloatingActive) {
+                if (isFloatingActive || overlayRunning) {
                   FloatingPlayerPlaceholderCard(
                     title = uiState.media.title,
                     episodeTitle = uiState.currentEpisode.title,
-                    onRestore = { isFloatingWindow = false },
+                    isOverlayRunning = overlayRunning,
+                    onRestore = {
+                      if (overlayRunning) {
+                        OverlayFloatingService.stop(activity)
+                      }
+                      isFloatingWindow = false
+                    },
+                    onOpenSystemOverlay = requestSystemOverlayAction,
                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
                   )
                 }
@@ -358,11 +466,18 @@ fun CinemaPlayerApp(
         } else {
           Column(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-              if (isFloatingActive) {
+              if (isFloatingActive || overlayRunning) {
                 FloatingPlayerPlaceholderCard(
                   title = uiState.media.title,
                   episodeTitle = uiState.currentEpisode.title,
-                  onRestore = { isFloatingWindow = false },
+                  isOverlayRunning = overlayRunning,
+                  onRestore = {
+                    if (overlayRunning) {
+                      OverlayFloatingService.stop(activity)
+                    }
+                    isFloatingWindow = false
+                  },
+                  onOpenSystemOverlay = requestSystemOverlayAction,
                   modifier = Modifier.fillMaxSize(),
                 )
               }
@@ -394,7 +509,7 @@ fun CinemaPlayerApp(
       }
 
       // 2. Single persistent VideoPlayerStage container (never reloads WebView or resets ExoPlayer)
-      val minFloatingWidthDp = 200f
+      val minFloatingWidthDp = 248f
       val maxFloatingWidthDp =
         minOf(
           (containerW.value - 16f),
@@ -486,38 +601,40 @@ fun CinemaPlayerApp(
       val latestApplyResize by rememberUpdatedState(applyFloatingResize)
       val latestCommitResize by rememberUpdatedState(commitFloatingResize)
 
-      Surface(
-        modifier = outerPlacementModifier,
-        shape = if (isFloatingActive) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp),
-        color = Color.Black,
-        border =
-          if (isFloatingActive) BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.55f)) else null,
-        shadowElevation = if (isFloatingActive) 14.dp else 0.dp,
-      ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-          if (isFloatingActive) {
-            FloatingPlayerTopBar(
-              canShrink = clampedFloatingWidthDp > minFloatingWidthDp + 1f,
-              canExpand = clampedFloatingWidthDp < maxFloatingWidthDp - 1f,
-              pipSupported = pipSupported,
-              onDragMove = { dx, dy ->
-                floatingOffsetX = (latestResolvedFloatX + dx).coerceIn(marginPx, latestMaxOffsetX)
-                floatingOffsetY = (latestResolvedFloatY + dy).coerceIn(marginPx, latestMaxOffsetY)
-              },
-              onShrink = {
-                latestApplyResize(latestFloatingWidthDp - 28f)
-                latestCommitResize()
-              },
-              onExpand = {
-                latestApplyResize(latestFloatingWidthDp + 28f)
-                latestCommitResize()
-              },
-              onEnterSystemPip = enterSystemPipAction,
-              onRestore = { isFloatingWindow = false },
-            )
-          }
+      if (!overlayRunning) {
+        Surface(
+          modifier = outerPlacementModifier,
+          shape = if (isFloatingActive) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp),
+          color = Color.Black,
+          border =
+            if (isFloatingActive) BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.55f)) else null,
+          shadowElevation = if (isFloatingActive) 14.dp else 0.dp,
+        ) {
+          Column(modifier = Modifier.fillMaxSize()) {
+            if (isFloatingActive) {
+              FloatingPlayerTopBar(
+                canShrink = clampedFloatingWidthDp > minFloatingWidthDp + 1f,
+                canExpand = clampedFloatingWidthDp < maxFloatingWidthDp - 1f,
+                pipSupported = pipSupported,
+                onDragMove = { dx, dy ->
+                  floatingOffsetX = (latestResolvedFloatX + dx).coerceIn(marginPx, latestMaxOffsetX)
+                  floatingOffsetY = (latestResolvedFloatY + dy).coerceIn(marginPx, latestMaxOffsetY)
+                },
+                onShrink = {
+                  latestApplyResize(latestFloatingWidthDp - 28f)
+                  latestCommitResize()
+                },
+                onExpand = {
+                  latestApplyResize(latestFloatingWidthDp + 28f)
+                  latestCommitResize()
+                },
+                onOpenSystemOverlay = requestSystemOverlayAction,
+                onEnterSystemPip = enterSystemPipAction,
+                onRestore = { isFloatingWindow = false },
+              )
+            }
 
-          Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             VideoPlayerStage(
               exoPlayer = viewModel.exoPlayer,
               uiState = uiState,
@@ -636,6 +753,7 @@ fun CinemaPlayerApp(
                 modifier = Modifier.align(Alignment.BottomEnd),
               )
             }
+            }
           }
         }
       }
@@ -681,6 +799,38 @@ fun CinemaPlayerApp(
         showFullscreenEpisodes = false
       },
       onDismiss = { showFullscreenEpisodes = false },
+    )
+  }
+
+  if (showOverlayPermissionDialog) {
+    AlertDialog(
+      onDismissRequest = { showOverlayPermissionDialog = false },
+      title = { Text(stringResource(R.string.overlay_permission_title)) },
+      text = { Text(stringResource(R.string.overlay_permission_message)) },
+      confirmButton = {
+        Button(
+          onClick = {
+            showOverlayPermissionDialog = false
+            val intent =
+              Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${activity.packageName}"),
+              )
+            overlayPermissionLauncher.launch(intent)
+          },
+          modifier = Modifier.testTag("btn_overlay_permission_grant"),
+        ) {
+          Text(stringResource(R.string.overlay_permission_grant))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showOverlayPermissionDialog = false },
+          modifier = Modifier.testTag("btn_overlay_permission_cancel"),
+        ) {
+          Text(stringResource(R.string.overlay_permission_cancel))
+        }
+      },
     )
   }
 }

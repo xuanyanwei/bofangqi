@@ -21,4 +21,14 @@
     <string name="floating_window_expand">放大悬浮窗</string>
     <string name="floating_window_system_pip">切换系统画中画</string>
     <string name="floating_window_resize_handle">拖拽缩放悬浮窗</string>
+    <string name="floating_window_system_overlay">应用外悬浮窗</string>
+    <string name="floating_window_overlay_running">已在其他应用上方悬浮播放</string>
+    <string name="overlay_permission_title">需要悬浮窗权限</string>
+    <string name="overlay_permission_message">为了在其他应用上方显示可自由拖拽和缩放的播放悬浮窗，请在系统设置中开启“显示在其他应用上层”权限。不开启也可继续使用软件内悬浮窗。</string>
+    <string name="overlay_permission_grant">去开启</string>
+    <string name="overlay_permission_cancel">暂不</string>
+    <string name="overlay_notification_channel">悬浮窗播放</string>
+    <string name="overlay_notification_title">正在悬浮窗播放</string>
+    <string name="overlay_notification_return">回到应用</string>
+    <string name="overlay_notification_close">关闭悬浮窗</string>
 </resources>
