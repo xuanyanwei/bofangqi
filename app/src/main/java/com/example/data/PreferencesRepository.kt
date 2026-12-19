@@ -301,12 +301,14 @@ class PreferencesRepository(private val context: Context) {
     return buildList {
       for (i in 0 until arr.length()) {
         val obj = arr.getJSONObject(i)
+        val rawWeb = obj.optString("webPlayUrl", "")
+        val cleanedWeb = if (rawWeb.contains("jiexi.site", ignoreCase = true)) "" else rawWeb
         add(
           EpisodeItem(
             index = obj.optInt("index", i),
             title = obj.optString("title", "第${(i + 1).toString().padStart(2, '0')}集"),
             streamUrl = obj.optString("streamUrl", ""),
-            webPlayUrl = obj.optString("webPlayUrl", ""),
+            webPlayUrl = cleanedWeb,
           )
         )
       }

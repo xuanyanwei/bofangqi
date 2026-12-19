@@ -14,6 +14,7 @@ object MediaCatalogDefaults {
   val defaultLines: List<ParsingLine> =
     listOf(
       ParsingLine("auto", "自动", "智能", "自动匹配最快可用线路与原生HLS直连"),
+      ParsingLine("lx", "LX解析", "新", "使用 jx.lxyy.club 多线路解析播放器（支持腾讯/爱奇艺/优酷等链接）"),
       ParsingLine("0", "全能合线路", "推荐", "默认综合解析线路，优先HLS高清直连"),
       ParsingLine("1", "1毛驴线路", "线路1", "备用解析线路 1"),
       ParsingLine("2", "2HLS线路", "线路2", "HLS 专用分片加速线路"),
@@ -37,20 +38,19 @@ object MediaCatalogDefaults {
         val epLabel = "第${padded}集"
         val encodedEp = URLEncoder.encode(epLabel, "UTF-8")
         val m3u8Url = "https://p.bvvvvvvvvv1f.com/video/shentandirenjie1/$encodedEp/index.m3u8"
-        val webUrl = "https://jiexi.site/?index30639-2-${ep}.htm"
         EpisodeItem(
           index = ep - 1,
           title = epLabel,
           streamUrl = m3u8Url,
-          webPlayUrl = webUrl,
+          webPlayUrl = "",
         )
       }
     return VideoMedia(
       id = "index30639",
       title = "神探狄仁杰1",
-      pageUrl = "https://jiexi.site/?index30639-2-1.htm",
+      pageUrl = "maccms:bfzy:30639",
       danmakuId = "shentandirenjie1",
-      sources = listOf(SourceFlag(id = "bfzym3u8", name = "BFZY")),
+      sources = listOf(SourceFlag(id = "bfzym3u8", name = "暴风资源·BFZY")),
       selectedSourceIndex = 0,
       episodes = episodes,
       viewerCount = 33,

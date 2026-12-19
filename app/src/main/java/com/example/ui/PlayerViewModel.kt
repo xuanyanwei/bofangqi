@@ -347,8 +347,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
           return@launch
         }
 
-        if (_uiState.value.settings.useWebParser) {
+        if (_uiState.value.settings.useWebParser && episode.webPlayUrl.isNotBlank()) {
           return@launch
+        }
+        if (_uiState.value.settings.useWebParser && episode.webPlayUrl.isBlank()) {
+          _uiState.update { it.copy(settings = it.settings.copy(useWebParser = false)) }
         }
 
         val playable = jiexiRepo.probeStreamPlayable(episode.streamUrl)
@@ -368,7 +371,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
               it.copy(
                 isBuffering = false,
-                playerError = "直连视频地址无法访问，请检查链接或切换解析线路",
+                playerError = "当前直连线路暂不可用，请在搜索页切换其他资源站或粘贴腾讯/爱奇艺链接",
               )
             }
           }

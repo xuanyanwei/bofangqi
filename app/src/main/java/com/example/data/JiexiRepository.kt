@@ -1,14 +1,16 @@
 package com.example.data
 
-import android.util.Base64
 import com.example.model.EpisodeItem
 import com.example.model.SearchResultItem
 import com.example.model.SourceFlag
 import com.example.model.VideoMedia
-import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,31 +18,70 @@ import org.json.JSONObject
 
 class JiexiRepository {
 
+  private data class MacCmsSource(
+    val id: String,
+    val label: String,
+    val apiBase: String,
+    val referer: String,
+  )
+
+  private val sources =
+    listOf(
+      MacCmsSource(
+        id = "bfzy",
+        label = "暴风资源",
+        apiBase = "https://bfzyapi.com/api.php/provide/vod/",
+        referer = "https://bfzy.tv/",
+      ),
+      MacCmsSource(
+        id = "ffzy",
+        label = "非凡资源",
+        apiBase = "https://cj.ffzyapi.com/api.php/provide/vod/",
+        referer = "https://ffzy5.tv/",
+      ),
+      MacCmsSource(
+        id = "lzi",
+        label = "量子资源",
+        apiBase = "https://cj.lziapi.com/api.php/provide/vod/",
+        referer = "https://lzizy1.com/",
+      ),
+    )
+
   private val client: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(12, TimeUnit.SECONDS)
-      .readTimeout(15, TimeUnit.SECONDS)
+      .connectTimeout(8, TimeUnit.SECONDS)
+      .readTimeout(12, TimeUnit.SECONDS)
       .followRedirects(true)
       .build()
+
+  private val mediaCache = ConcurrentHashMap<String, VideoMedia>()
 
   suspend fun fetchAutocomplete(query: String): List<String> =
     withContext(Dispatchers.IO) {
       val trimmed = query.trim()
-      if (trimmed.isEmpty() || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      if (trimmed.isEmpty() || isHttpUrl(trimmed)) {
         return@withContext emptyList()
       }
       runCatching {
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        val primary = sources.first()
         val request =
           Request.Builder()
-            .url("https://jiexi.site/api.php?tp=jsonp&wd=$encoded")
+            .url("${primary.apiBase}?ac=list&wd=$encoded")
             .header("User-Agent", MOBILE_UA)
-            .header("Referer", "https://jiexi.site/so.php")
+            .header("Referer", primary.referer)
             .build()
         client.newCall(request).execute().use { response ->
           if (!response.isSuccessful) return@use emptyList()
-          val raw = response.body?.string().orEmpty()
-          parseSearchApiJson(raw).map { it.title }.distinct().take(8)
+          val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+            ?: return@use emptyList()
+          val list = json.optJSONArray("list") ?: return@use emptyList()
+          buildList {
+            for (i in 0 until list.length()) {
+              val name = cleanTitle(list.optJSONObject(i)?.optString("vod_name").orEmpty())
+              if (name.isNotBlank()) add(name)
+            }
+          }.distinct().take(8)
         }
       }.getOrDefault(emptyList())
     }
@@ -50,14 +91,29 @@ class JiexiRepository {
       val trimmed = query.trim()
       if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
 
-      // Support direct stream URLs pasted into search
-      if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      // Support direct stream URLs or official platform video links (parsed via jx.lxyy.club)
+      if (isHttpUrl(trimmed)) {
+        if (isDirectStreamUrl(trimmed)) {
+          return@withContext Result.success(
+            listOf(
+              SearchResultItem(
+                title =
+                  if (trimmed.contains(".m3u8", ignoreCase = true)) "自定义 HLS 视频流"
+                  else "自定义视频链接",
+                pageUrl = trimmed,
+                sourceLabel = "直链播放",
+                subtitle = trimmed,
+              )
+            )
+          )
+        }
+        val lxUrl = buildLxParserUrl(trimmed)
         return@withContext Result.success(
           listOf(
             SearchResultItem(
-              title = if (trimmed.contains(".m3u8", ignoreCase = true)) "自定义 HLS 视频流" else "自定义视频链接",
-              pageUrl = trimmed,
-              sourceLabel = "直链播放",
+              title = "LX解析播放",
+              pageUrl = lxUrl,
+              sourceLabel = "jx.lxyy.club",
               subtitle = trimmed,
             )
           )
@@ -66,52 +122,104 @@ class JiexiRepository {
 
       runCatching {
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
-        val request =
-          Request.Builder()
-            .url("https://jiexi.site/api.php?tp=jsonp&wd=$encoded")
-            .header("User-Agent", MOBILE_UA)
-            .header("Referer", "https://jiexi.site/so.php")
-            .build()
-
-        client.newCall(request).execute().use { response ->
-          if (!response.isSuccessful) {
-            error("搜索请求失败 (${response.code})")
+        val perSource =
+          coroutineScope {
+            sources
+              .map { src ->
+                async {
+                  runCatching { searchSingleSource(src, encoded) }
+                    .getOrDefault(emptyList())
+                }
+              }
+              .awaitAll()
           }
-          val rawBody = response.body?.string().orEmpty()
-          val apiResults = parseSearchApiJson(rawBody)
-          if (apiResults.isNotEmpty()) return@use apiResults
-
-          // Fallback to out=jsonp if tp=jsonp yielded nothing
-          val fallbackReq =
-            Request.Builder()
-              .url("https://jiexi.site/api.php?out=jsonp&wd=$encoded")
-              .header("User-Agent", MOBILE_UA)
-              .header("Referer", "https://jiexi.site/so.php")
-              .build()
-          client.newCall(fallbackReq).execute().use { fbResp ->
-            if (fbResp.isSuccessful) {
-              parseSearchApiJson(fbResp.body?.string().orEmpty())
-            } else {
-              emptyList()
-            }
-          }
+        val combined = perSource.flatten()
+        if (combined.isEmpty()) {
+          emptyList()
+        } else {
+          combined
+            .distinctBy { "${it.sourceLabel}#${it.vodId}#${it.title}" }
+            .sortedByDescending { matchScore(it.title, trimmed) }
+            .take(45)
         }
       }
     }
 
+  private fun searchSingleSource(src: MacCmsSource, encodedQuery: String): List<SearchResultItem> {
+    val url = "${src.apiBase}?ac=detail&wd=$encodedQuery"
+    val request =
+      Request.Builder()
+        .url(url)
+        .header("User-Agent", MOBILE_UA)
+        .header("Referer", src.referer)
+        .build()
+    client.newCall(request).execute().use { response ->
+      if (!response.isSuccessful) return emptyList()
+      val raw = response.body?.string().orEmpty()
+      val json = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+      if (json.optInt("code", 0) != 1) return emptyList()
+      val list = json.optJSONArray("list") ?: return emptyList()
+
+      val items = mutableListOf<SearchResultItem>()
+      for (i in 0 until list.length()) {
+        val obj = list.optJSONObject(i) ?: continue
+        val media = parseMacCmsVod(src, obj) ?: continue
+        val cacheKey = buildCacheKey(src.id, obj.optString("vod_id"))
+        mediaCache[cacheKey] = media
+
+        val typeName = cleanTitle(obj.optString("type_name"))
+        val year = obj.optString("vod_year").trim()
+        val remarks = cleanTitle(obj.optString("vod_remarks"))
+        val epInfo = if (media.episodes.size > 1) "${media.episodes.size}集" else ""
+        val subtitle =
+          listOf(typeName, year, remarks.ifBlank { epInfo }, src.label)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" · ")
+
+        items.add(
+          SearchResultItem(
+            title = media.title,
+            pageUrl = cacheKey,
+            sourceLabel = src.label,
+            subtitle = subtitle,
+            vodId = obj.optString("vod_id"),
+            flagIndex = media.selectedSourceIndex.toString(),
+          )
+        )
+      }
+      return items
+    }
+  }
+
   suspend fun loadMediaFromPageUrl(pageUrl: String, fallbackTitle: String): Result<VideoMedia> =
     withContext(Dispatchers.IO) {
-      // Direct stream link
-      if (pageUrl.contains(".m3u8", ignoreCase = true) ||
-          pageUrl.contains(".mp4", ignoreCase = true)
-      ) {
-        val id = "custom_${pageUrl.hashCode()}"
-        val safeStream = encodeNonAsciiUrl(pageUrl)
+      val trimmed = pageUrl.trim()
+
+      // 1. Cached MacCMS detail from search
+      if (trimmed.startsWith("maccms:")) {
+        mediaCache[trimmed]?.let { return@withContext Result.success(it) }
+        val parts = trimmed.split(":")
+        val sourceId = parts.getOrNull(1).orEmpty()
+        val vodId = parts.getOrNull(2).orEmpty()
+        val src = sources.firstOrNull { it.id == sourceId }
+        if (src != null && vodId.isNotBlank()) {
+          return@withContext runCatching {
+            fetchMacCmsDetailById(src, vodId, fallbackTitle)
+              ?: error("未找到该剧集详情")
+          }
+        }
+      }
+
+      // 2. Direct HLS / MP4 stream link
+      if (isDirectStreamUrl(trimmed)) {
+        val id = "custom_${trimmed.hashCode()}"
+        val safeStream = encodeNonAsciiUrl(trimmed)
         return@withContext Result.success(
           VideoMedia(
             id = id,
             title = fallbackTitle.ifBlank { "自定义视频" },
-            pageUrl = pageUrl,
+            pageUrl = trimmed,
             danmakuId = id,
             sources = listOf(SourceFlag("direct", "直连HLS")),
             episodes =
@@ -120,7 +228,7 @@ class JiexiRepository {
                   index = 0,
                   title = "正片",
                   streamUrl = safeStream,
-                  webPlayUrl = pageUrl,
+                  webPlayUrl = "",
                 )
               ),
             viewerCount = 1,
@@ -128,169 +236,176 @@ class JiexiRepository {
         )
       }
 
-      runCatching {
-        // Check if pageUrl matches jiexi.site ?index<id>-<flag>-<part>.htm
-        val indexMatch = Regex("""\?index(\d+)-(\d+)-(\d+)\.htm""").find(pageUrl)
-        if (indexMatch != null) {
-          val vodId = indexMatch.groupValues[1]
-          val flagIdx = indexMatch.groupValues[2]
-          val apiMedia = fetchMediaFromApi(vodId, flagIdx, pageUrl, fallbackTitle)
-          if (apiMedia != null) return@runCatching apiMedia
-        }
-
-        // Fallback to HTML scraping if URL is custom/external
-        val request =
-          Request.Builder()
-            .url(pageUrl)
-            .header("User-Agent", MOBILE_UA)
-            .build()
-
-        val html =
-          client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("加载剧集页面失败 (${response.code})")
-            response.body?.string().orEmpty()
-          }
-
-        parsePageHtml(pageUrl, html, fallbackTitle)
-      }
+      // 3. LX parser URL (already wrapped or official video platform page)
+      val webPlayUrl =
+        if (trimmed.startsWith(LX_PARSER_PREFIX)) trimmed else buildLxParserUrl(trimmed)
+      val id = "lx_${webPlayUrl.hashCode()}"
+      Result.success(
+        VideoMedia(
+          id = id,
+          title = fallbackTitle.ifBlank { "LX解析播放" },
+          pageUrl = webPlayUrl,
+          danmakuId = id,
+          sources = listOf(SourceFlag("lx", "LX解析")),
+          episodes =
+            listOf(
+              EpisodeItem(
+                index = 0,
+                title = "正片",
+                streamUrl = "",
+                webPlayUrl = webPlayUrl,
+              )
+            ),
+          viewerCount = 1,
+        )
+      )
     }
 
-  private fun fetchMediaFromApi(
+  private fun fetchMacCmsDetailById(
+    src: MacCmsSource,
     vodId: String,
-    flagIdx: String,
-    pageUrl: String,
     fallbackTitle: String,
   ): VideoMedia? {
-    val apiUrl = "https://jiexi.site/api.php?out=jsonp&id=$vodId&flag=$flagIdx"
     val request =
       Request.Builder()
-        .url(apiUrl)
+        .url("${src.apiBase}?ac=detail&ids=$vodId")
         .header("User-Agent", MOBILE_UA)
-        .header("Referer", pageUrl)
+        .header("Referer", src.referer)
         .build()
+    client.newCall(request).execute().use { response ->
+      if (!response.isSuccessful) return null
+      val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+        ?: return null
+      val obj = json.optJSONArray("list")?.optJSONObject(0) ?: return null
+      val parsed = parseMacCmsVod(src, obj, fallbackTitle) ?: return null
+      mediaCache[buildCacheKey(src.id, vodId)] = parsed
+      return parsed
+    }
+  }
 
-    val bodyStr =
-      client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) return null
-        response.body?.string().orEmpty()
-      }
+  private fun parseMacCmsVod(
+    src: MacCmsSource,
+    obj: JSONObject,
+    fallbackTitle: String = "",
+  ): VideoMedia? {
+    val vodId = obj.optString("vod_id").trim()
+    if (vodId.isBlank()) return null
+    val title = cleanTitle(obj.optString("vod_name")).ifBlank { fallbackTitle }
+    if (title.isBlank()) return null
 
-    val json = unwrapJsonp(bodyStr) ?: return null
-    if (json.optInt("success", 0) != 1) return null
+    val playFromRaw = obj.optString("vod_play_from").trim()
+    val playUrlRaw = obj.optString("vod_play_url").trim()
+    if (playUrlRaw.isBlank()) return null
 
-    val title = cleanTitle(json.optString("title")).ifBlank { fallbackTitle.ifBlank { "未知影片" } }
-    val infoArray = json.optJSONArray("info") ?: return null
-    if (infoArray.length() == 0) return null
+    val fromGroups = playFromRaw.split("$$$").map { it.trim() }
+    val urlGroups = playUrlRaw.split("$$$").map { it.trim() }
 
-    val sources = mutableListOf<SourceFlag>()
-    for (sIdx in 0 until infoArray.length()) {
-      val sourceObj = infoArray.optJSONObject(sIdx) ?: continue
-      val flagId = sourceObj.optString("flag", "src_$sIdx").ifBlank { "src_$sIdx" }
-      val flagName = sourceObj.optString("flag_name", flagId).ifBlank { flagId }
-      val videoArr = sourceObj.optJSONArray("video")
+    data class RawGroup(
+      val flagId: String,
+      val flagName: String,
+      val entries: List<Pair<String, String>>,
+      val isM3u8: Boolean,
+    )
 
-      val epList = mutableListOf<EpisodeItem>()
-      if (videoArr != null) {
-        for (eIdx in 0 until videoArr.length()) {
-          val rawEntry = videoArr.optString(eIdx).trim()
-          if (rawEntry.isBlank()) continue
-          val parts = rawEntry.split("$")
-          val epTitle =
-            parts.getOrNull(0)?.trim()?.ifBlank { "第${(eIdx + 1).toString().padStart(2, '0')}集" }
-              ?: "第${(eIdx + 1).toString().padStart(2, '0')}集"
-          val rawStream =
-            parts.drop(1).firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
-              ?: parts.getOrNull(1).orEmpty().trim()
-          val safeStream = if (rawStream.isNotBlank()) encodeNonAsciiUrl(rawStream) else ""
-          val webEpUrl = "https://jiexi.site/?index${vodId}-${sIdx}-${eIdx + 1}.htm"
-
-          epList.add(
-            EpisodeItem(
-              index = eIdx,
-              title = epTitle,
-              streamUrl = safeStream,
-              webPlayUrl = webEpUrl,
-            )
-          )
-        }
-      }
-
-      if (epList.isNotEmpty()) {
-        sources.add(
-          SourceFlag(
-            id = flagId,
-            name = flagName,
-            episodes = epList,
-          )
+    val parsedGroups =
+      urlGroups.mapIndexedNotNull { idx, groupStr ->
+        if (groupStr.isBlank()) return@mapIndexedNotNull null
+        val flagName = fromGroups.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "${src.id}_$idx"
+        val entries =
+          groupStr
+            .split("#")
+            .mapNotNull { entry ->
+              val clean = entry.trim()
+              if (clean.isBlank()) return@mapNotNull null
+              val dollar = clean.indexOf('$')
+              if (dollar > 0) {
+                val epName = clean.substring(0, dollar).trim()
+                val epUrl = clean.substring(dollar + 1).trim()
+                if (epUrl.startsWith("http://") || epUrl.startsWith("https://")) {
+                  epName to epUrl
+                } else {
+                  null
+                }
+              } else if (clean.startsWith("http://") || clean.startsWith("https://")) {
+                "正片" to clean
+              } else {
+                null
+              }
+            }
+        if (entries.isEmpty()) return@mapIndexedNotNull null
+        val looksM3u8 =
+          flagName.contains("m3u8", ignoreCase = true) ||
+            entries.first().second.contains(".m3u8", ignoreCase = true)
+        RawGroup(
+          flagId = flagName,
+          flagName = flagName,
+          entries = entries,
+          isM3u8 = looksM3u8,
         )
       }
-    }
 
-    if (sources.isEmpty()) return null
-    val initialSourceIdx = flagIdx.toIntOrNull()?.takeIf { it in sources.indices } ?: 0
-    val defaultEpisodes = sources[initialSourceIdx].episodes
+    if (parsedGroups.isEmpty()) return null
+
+    // Find a companion web/share group (e.g. feifan / liangzi) for fallback WebView playback
+    val shareGroup = parsedGroups.firstOrNull { !it.isM3u8 }
+
+    val sourceFlags =
+      parsedGroups.map { grp ->
+        val eps =
+          grp.entries.mapIndexed { eIdx, (epTitle, rawUrl) ->
+            val safeUrl = encodeNonAsciiUrl(rawUrl)
+            val fallbackShareUrl =
+              if (grp.isM3u8) shareGroup?.entries?.getOrNull(eIdx)?.second.orEmpty()
+              else safeUrl
+            EpisodeItem(
+              index = eIdx,
+              title = epTitle.ifBlank { "第${(eIdx + 1).toString().padStart(2, '0')}集" },
+              streamUrl = if (grp.isM3u8) safeUrl else "",
+              webPlayUrl = fallbackShareUrl,
+            )
+          }
+        SourceFlag(
+          id = "${src.id}_${grp.flagId}",
+          name = "${src.label}·${grp.flagName}",
+          episodes = eps,
+        )
+      }
+
+    val preferredIndex =
+      parsedGroups.indexOfFirst { it.isM3u8 }.takeIf { it >= 0 } ?: 0
 
     return VideoMedia(
-      id = "index$vodId",
+      id = if (src.id == "bfzy" && vodId == "30639") "index30639" else "${src.id}_$vodId",
       title = title,
-      pageUrl = pageUrl,
-      danmakuId = "vod_$vodId",
-      sources = sources,
-      selectedSourceIndex = initialSourceIdx,
-      episodes = defaultEpisodes,
+      pageUrl = buildCacheKey(src.id, vodId),
+      danmakuId = "${src.id}_$vodId",
+      sources = sourceFlags,
+      selectedSourceIndex = preferredIndex,
+      episodes = sourceFlags[preferredIndex].episodes,
       viewerCount = 33,
     )
   }
 
-  private fun parseSearchApiJson(raw: String): List<SearchResultItem> {
-    val json = unwrapJsonp(raw) ?: return emptyList()
-    if (json.optInt("success", 0) != 1) return emptyList()
-    val infoArray = json.optJSONArray("info") ?: return emptyList()
+  private fun buildCacheKey(sourceId: String, vodId: String): String = "maccms:$sourceId:$vodId"
 
-    val results = mutableListOf<SearchResultItem>()
-    val seenKeys = mutableSetOf<String>()
+  private fun isHttpUrl(input: String): Boolean =
+    input.startsWith("http://", ignoreCase = true) || input.startsWith("https://", ignoreCase = true)
 
-    for (i in 0 until infoArray.length()) {
-      val obj = infoArray.optJSONObject(i) ?: continue
-      val vodId = obj.optString("id").trim()
-      if (vodId.isBlank()) continue
+  private fun isDirectStreamUrl(url: String): Boolean =
+    url.contains(".m3u8", ignoreCase = true) || url.contains(".mp4", ignoreCase = true)
 
-      val flag = obj.opt("flag")?.toString()?.trim()?.ifBlank { "0" } ?: "0"
-      val from = obj.optString("from", "jiexi.site").trim().ifBlank { "解析站" }
-      val type = obj.optString("type", "").trim()
-      val rawTitle = obj.optString("title", "").trim()
-      val cleanedTitle = cleanTitle(rawTitle)
-      if (cleanedTitle.isBlank()) continue
+  private fun buildLxParserUrl(targetUrl: String): String =
+    "$LX_PARSER_PREFIX${URLEncoder.encode(targetUrl, "UTF-8")}"
 
-      val dedupKey = "${vodId}_${flag}"
-      if (!seenKeys.add(dedupKey)) continue
-
-      val pageUrl = "https://jiexi.site/?index${vodId}-${flag}-1.htm"
-      val subtitle =
-        listOf(type, from).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { pageUrl }
-
-      results.add(
-        SearchResultItem(
-          title = cleanedTitle,
-          pageUrl = pageUrl,
-          sourceLabel = from,
-          subtitle = subtitle,
-          vodId = vodId,
-          flagIndex = flag,
-        )
-      )
+  private fun matchScore(title: String, query: String): Int {
+    val t = title.lowercase()
+    val q = query.lowercase()
+    return when {
+      t == q -> 100
+      t.startsWith(q) -> 80
+      t.contains(q) -> 50
+      else -> 10
     }
-    return results
-  }
-
-  private fun unwrapJsonp(raw: String): JSONObject? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-    val start = trimmed.indexOf('{')
-    val end = trimmed.lastIndexOf('}')
-    if (start < 0 || end <= start) return null
-    val jsonSlice = trimmed.substring(start, end + 1)
-    return runCatching { JSONObject(jsonSlice) }.getOrNull()
   }
 
   private fun cleanTitle(raw: String): String {
@@ -319,110 +434,6 @@ class JiexiRepository {
       }
     }
     return sb.toString()
-  }
-
-  private fun parsePageHtml(pageUrl: String, html: String, fallbackTitle: String): VideoMedia {
-    val titleMatch = Regex("""<title>(.*?)</title>""", RegexOption.IGNORE_CASE).find(html)
-    val pageTitle =
-      titleMatch?.groupValues?.get(1)
-        ?.replace("正在播放:", "")
-        ?.replace("【", "")
-        ?.replace("】", " ")
-        ?.trim()
-        ?.takeIf { it.isNotBlank() }
-        ?: fallbackTitle
-
-    val flagRegex =
-      Regex("""<li[^>]*type=["']flag["'][^>]*val=["']([^"']+)["'][^>]*>(.*?)</li>""", RegexOption.IGNORE_CASE)
-    val sources =
-      flagRegex
-        .findAll(html)
-        .map {
-          SourceFlag(
-            id = it.groupValues[1].trim(),
-            name = it.groupValues[2].replace(Regex("<[^>]+>"), "").trim(),
-          )
-        }
-        .toList()
-        .ifEmpty { listOf(SourceFlag("default", "默认源")) }
-
-    val playlistBlock =
-      Regex("""id=["']playlist["'][^>]*>(.*?)</div>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        .find(html)
-        ?.groupValues
-        ?.get(1)
-        .orEmpty()
-    val epRegex = Regex("""<li[^>]*num=["'](\d+)["'][^>]*>(.*?)</li>""", RegexOption.IGNORE_CASE)
-    val epTitles =
-      epRegex
-        .findAll(playlistBlock)
-        .map {
-          val idx = it.groupValues[1].toIntOrNull() ?: 0
-          val name = it.groupValues[2].replace(Regex("<[^>]+>"), "").replace("√", "").trim()
-          idx to name
-        }
-        .toList()
-
-    val iframeUrl =
-      Regex("""id=["']lineFrame["'][^>]*src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        .find(html)
-        ?.groupValues
-        ?.get(1)
-        .orEmpty()
-    val decodedStream = extractM3u8FromPlayerUrl(iframeUrl)
-
-    val baseIndexMatch = Regex("""\?(index\d+)-(\d+)-(\d+)\.htm""").find(pageUrl)
-    val showId = baseIndexMatch?.groupValues?.get(1) ?: "show_${pageUrl.hashCode()}"
-    val flagIdx = baseIndexMatch?.groupValues?.get(2) ?: "1"
-
-    val episodes =
-      if (epTitles.isNotEmpty()) {
-        epTitles.map { (idx, name) ->
-          val epNum = idx + 1
-          val webEpUrl =
-            if (baseIndexMatch != null) "https://jiexi.site/?${showId}-${flagIdx}-${epNum}.htm"
-            else pageUrl
-          EpisodeItem(
-            index = idx,
-            title = name.ifBlank { "第${epNum.toString().padStart(2, '0')}集" },
-            streamUrl = if (idx == 0 && decodedStream.isNotBlank()) decodedStream else "",
-            webPlayUrl = webEpUrl,
-          )
-        }
-      } else {
-        listOf(
-          EpisodeItem(
-            index = 0,
-            title = "第01集",
-            streamUrl = decodedStream,
-            webPlayUrl = pageUrl,
-          )
-        )
-      }
-
-    return VideoMedia(
-      id = showId,
-      title = pageTitle,
-      pageUrl = pageUrl,
-      danmakuId = showId,
-      sources = sources,
-      selectedSourceIndex = 0,
-      episodes = episodes,
-      viewerCount = 33,
-    )
-  }
-
-  private fun extractM3u8FromPlayerUrl(url: String): String {
-    if (url.isBlank()) return ""
-    val directM3u8 = Regex("""https?://[^\s"'&]+\.m3u8""").find(url)?.value
-    if (directM3u8 != null) return directM3u8
-
-    val b64Match = Regex("""[?&]url=([^&]+)""").find(url)?.groupValues?.get(1) ?: return ""
-    return runCatching {
-      val decodedOuter = String(Base64.decode(b64Match, Base64.DEFAULT), Charsets.UTF_8)
-      val innerUrl = Regex("""[?&]url=([^&]+)""").find(decodedOuter)?.groupValues?.get(1)
-      if (innerUrl != null) URLDecoder.decode(innerUrl, "UTF-8") else ""
-    }.getOrDefault("")
   }
 
   suspend fun probeStreamPlayable(url: String): Boolean =
@@ -464,6 +475,7 @@ class JiexiRepository {
     }
 
   companion object {
+    const val LX_PARSER_PREFIX = "https://jx.lxyy.club/index.php?url="
     private const val MOBILE_UA =
       "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"
   }
