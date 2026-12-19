@@ -118,6 +118,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   private var autocompleteJob: kotlinx.coroutines.Job? = null
   private var streamPrepareJob: kotlinx.coroutines.Job? = null
   private var sniffProbeJob: kotlinx.coroutines.Job? = null
+  private var episodeMatchJob: kotlinx.coroutines.Job? = null
   private var autoFallbackWebActive = false
   private val triedSniffedUrls = mutableSetOf<String>()
 
@@ -550,42 +551,47 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun openPlatformVideoWithLx(videoUrl: String, title: String) {
+  fun openPlatformVideoWithLx(videoUrl: String, extracted: ExtractedPlatformEpisodes) {
     val cleanUrl = videoUrl.trim()
     if (cleanUrl.isBlank()) return
-    val lxUrl =
-      if (cleanUrl.startsWith(JiexiRepository.LX_PARSER_PREFIX)) cleanUrl
-      else "${JiexiRepository.LX_PARSER_PREFIX}${java.net.URLEncoder.encode(cleanUrl, "UTF-8")}"
-    val cleanName = title.trim().ifBlank { "LX解析播放" }
-    val id = "lx_${lxUrl.hashCode()}"
+    val cleanName = extracted.cleanShowTitle.ifBlank { "LX解析播放" }
+    val lxEpisodes =
+      if (extracted.episodes.isNotEmpty()) extracted.episodes
+      else {
+        val lxUrl =
+          if (cleanUrl.startsWith(JiexiRepository.LX_PARSER_PREFIX)) cleanUrl
+          else "${JiexiRepository.LX_PARSER_PREFIX}${java.net.URLEncoder.encode(cleanUrl, "UTF-8")}"
+        listOf(EpisodeItem(index = 0, title = "第01集", streamUrl = "", webPlayUrl = lxUrl))
+      }
+    val initialIdx = extracted.currentIndex.coerceIn(0, lxEpisodes.lastIndex)
+    val id = "lx_${cleanName.hashCode()}_${cleanUrl.hashCode()}"
+    val lxSource =
+      com.example.model.SourceFlag(
+        id = "lx",
+        name = "LX解析(${lxEpisodes.size}集)",
+        episodes = lxEpisodes,
+      )
     val media =
       VideoMedia(
         id = id,
         title = cleanName,
-        pageUrl = lxUrl,
+        pageUrl = lxEpisodes[initialIdx].webPlayUrl,
         danmakuId = id,
-        sources = listOf(com.example.model.SourceFlag("lx", "LX解析")),
+        sources = listOf(lxSource),
         selectedSourceIndex = 0,
-        episodes =
-          listOf(
-            EpisodeItem(
-              index = 0,
-              title = "正片",
-              streamUrl = "",
-              webPlayUrl = lxUrl,
-            )
-          ),
+        episodes = lxEpisodes,
         viewerCount = 1,
       )
     streamPrepareJob?.cancel()
     sniffProbeJob?.cancel()
+    episodeMatchJob?.cancel()
     triedSniffedUrls.clear()
     autoFallbackWebActive = true
     exoPlayer.stop()
     _uiState.update {
       it.copy(
         media = media,
-        currentEpisodeIndex = 0,
+        currentEpisodeIndex = initialIdx,
         episodeProgressMap = emptyMap(),
         playerError = null,
         isBuffering = false,
@@ -595,9 +601,61 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
       )
     }
     viewModelScope.launch {
-      prefsRepo.saveLastPlaybackSession(media, 0)
+      prefsRepo.saveLastPlaybackSession(media, initialIdx)
     }
-    showStatus("正在通过 LX解析加载，检测到直链后自动切至原生播放")
+    showStatus(
+      if (lxEpisodes.size > 1) "已获取 ${lxEpisodes.size} 集选集，正在通过 LX解析播放"
+      else "正在通过 LX解析加载，同时自动匹配完整剧集选集..."
+    )
+
+    // Layer 2: Automatically match multi-episode sources from MacCMS APIs in the background
+    if (cleanName.length >= 2 && cleanName != "LX解析播放") {
+      matchRemoteEpisodesInBackground(targetMediaId = id, showTitle = cleanName)
+    }
+  }
+
+  private fun matchRemoteEpisodesInBackground(targetMediaId: String, showTitle: String) {
+    episodeMatchJob =
+      viewModelScope.launch {
+        val searchResults = jiexiRepo.searchVideos(showTitle).getOrNull().orEmpty()
+        if (searchResults.isEmpty()) return@launch
+        val normalizedTarget = showTitle.lowercase().replace(Regex("\\s+"), "")
+        val bestCandidates =
+          searchResults
+            .filter { item ->
+              val t = item.title.lowercase().replace(Regex("\\s+"), "")
+              t == normalizedTarget || t.startsWith(normalizedTarget) || normalizedTarget.startsWith(t)
+            }
+            .take(3)
+        if (bestCandidates.isEmpty()) return@launch
+
+        val extraSources = mutableListOf<com.example.model.SourceFlag>()
+        for (cand in bestCandidates) {
+          val loaded = jiexiRepo.loadMediaFromPageUrl(cand.pageUrl, cand.title).getOrNull() ?: continue
+          val bestGroup =
+            loaded.sources.maxByOrNull { it.episodes.size } ?: continue
+          if (bestGroup.episodes.size > 1) {
+            val cleanFlag =
+              bestGroup.name.substringBefore("·").ifBlank { cand.sourceLabel }
+            extraSources.add(
+              bestGroup.copy(
+                id = "${bestGroup.id}_${cand.vodId}",
+                name = "$cleanFlag(${bestGroup.episodes.size}集)",
+              )
+            )
+          }
+        }
+        if (extraSources.isEmpty()) return@launch
+
+        _uiState.update { state ->
+          if (state.media.id != targetMediaId) return@update state
+          val mergedSources =
+            (state.media.sources + extraSources).distinctBy { it.name }
+          state.copy(media = state.media.copy(sources = mergedSources))
+        }
+        val firstMatchCount = extraSources.maxOf { it.episodes.size }
+        showStatus("已匹配到完整选集（最多 $firstMatchCount 集），可在「选集」中切换播放源")
+      }
   }
 
   fun onWebStreamSniffed(streamUrl: String, headers: Map<String, String>) {
@@ -640,8 +698,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (ep.index == updatedEp.index) updatedEp else ep
       }
     _uiState.update { state ->
+      val updatedSources =
+        state.media.sources.mapIndexed { idx, src ->
+          if (idx == state.media.selectedSourceIndex) src.copy(episodes = updatedEpisodes)
+          else src
+        }
       state.copy(
-        media = state.media.copy(episodes = updatedEpisodes),
+        media = state.media.copy(episodes = updatedEpisodes, sources = updatedSources),
         settings = state.settings.copy(useWebParser = false),
         isBuffering = true,
         playerError = null,

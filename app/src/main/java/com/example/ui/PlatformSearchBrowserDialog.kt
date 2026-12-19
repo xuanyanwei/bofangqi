@@ -67,7 +67,7 @@ fun PlatformSearchBrowserDialog(
   platform: VideoPlatform,
   query: String,
   onDismiss: () -> Unit,
-  onParseAndPlay: (videoUrl: String, title: String) -> Unit,
+  onParseAndPlay: (videoUrl: String, extracted: ExtractedPlatformEpisodes) -> Unit,
 ) {
   val context = LocalContext.current
   val initialUrl = remember(platform, query) {
@@ -298,12 +298,29 @@ fun PlatformSearchBrowserDialog(
             }
             Button(
               onClick = {
-                val cleanTitle =
-                  pageTitle
-                    .replace(Regex("[-_|]\\s*(腾讯视频|爱奇艺|优酷|哔哩哔哩|芒果TV|央视网).*$"), "")
-                    .trim()
+                val fallbackTitle =
+                  PlatformEpisodeExtractor.cleanDramaName(pageTitle)
                     .ifBlank { query.ifBlank { platform.name } }
-                onParseAndPlay(currentUrl, cleanTitle)
+                val wv = webViewRef
+                if (wv != null) {
+                  wv.evaluateJavascript(PlatformEpisodeExtractor.buildExtractJs()) { raw ->
+                    val extracted =
+                      PlatformEpisodeExtractor.parseEvaluateResult(
+                        rawEvalResult = raw,
+                        fallbackUrl = currentUrl,
+                        fallbackTitle = fallbackTitle,
+                      )
+                    onParseAndPlay(currentUrl, extracted)
+                  }
+                } else {
+                  val extracted =
+                    PlatformEpisodeExtractor.parseEvaluateResult(
+                      rawEvalResult = null,
+                      fallbackUrl = currentUrl,
+                      fallbackTitle = fallbackTitle,
+                    )
+                  onParseAndPlay(currentUrl, extracted)
+                }
               },
               colors =
                 ButtonDefaults.buttonColors(

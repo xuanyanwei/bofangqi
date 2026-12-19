@@ -1,0 +1,228 @@
+package com.example.ui
+
+import com.example.data.JiexiRepository
+import com.example.model.EpisodeItem
+import java.net.URLEncoder
+import org.json.JSONObject
+import org.json.JSONTokener
+
+data class ExtractedPlatformEpisodes(
+  val episodes: List<EpisodeItem>,
+  val currentIndex: Int,
+  val cleanShowTitle: String,
+)
+
+object PlatformEpisodeExtractor {
+
+  fun buildExtractJs(): String =
+    """
+    (function() {
+      var curUrl = location.href;
+      var curLower = curUrl.toLowerCase();
+      var rawTitle = document.title || '';
+      var results = [];
+      var seen = {};
+
+      function absUrl(u) {
+        if (!u) return '';
+        try { return new URL(u, location.href).href; } catch(e) { return ''; }
+      }
+
+      function cleanLabel(txt, fallbackIdx) {
+        var t = (txt || '').replace(/[\r\n\t]+/g, ' ').replace(/(VIP|限免|独播|抢先|超前|付费|会员|免费|更新|正片|HD|4K)/gi, ' ').replace(/\s+/g, ' ').trim();
+        if (!t) return '第' + String(fallbackIdx + 1).padStart(2, '0') + '集';
+        if (t.length > 18) t = t.slice(0, 18);
+        return t;
+      }
+
+      function addEp(label, href) {
+        var full = absUrl(href);
+        if (!full || (!full.startsWith('http://') && !full.startsWith('https://'))) return;
+        var norm = full.split('#')[0];
+        var low = norm.toLowerCase();
+        if (low.indexOf('vip.qq.com') >= 0 || low.indexOf('login') >= 0 || low.indexOf('trailer') >= 0) return;
+        if (seen[norm]) return;
+        seen[norm] = true;
+        results.push({ title: cleanLabel(label, results.length), url: norm });
+      }
+
+      // 1. Bilibili SPA state (multi-part videos & bangumi episodes)
+      try {
+        var st = window.__INITIAL_STATE__;
+        if (st && curLower.indexOf('bilibili.com') >= 0) {
+          if (st.epList && st.epList.length > 1) {
+            for (var i = 0; i < st.epList.length; i++) {
+              var ep = st.epList[i];
+              var epUrl = ep.link || (ep.id ? 'https://www.bilibili.com/bangumi/play/ep' + ep.id : '');
+              var epLbl = ep.titleFormat || ep.longTitle || ep.title || '';
+              if (ep.badge && ep.badge.indexOf('预告') >= 0) continue;
+              addEp(epLbl, epUrl);
+            }
+          } else if (st.videoData && st.videoData.pages && st.videoData.pages.length > 1 && st.bvid) {
+            for (var j = 0; j < st.videoData.pages.length; j++) {
+              var pg = st.videoData.pages[j];
+              addEp(pg.part || ('P' + pg.page), 'https://www.bilibili.com/video/' + st.bvid + '?p=' + pg.page);
+            }
+          }
+        }
+      } catch(e) {}
+
+      // 2. Platform-specific DOM extraction
+      if (results.length < 2) {
+        if (curLower.indexOf('v.qq.com') >= 0) {
+          var cidMatch = curUrl.match(/\/cover\/([a-zA-Z0-9]+)/);
+          if (cidMatch) {
+            var cid = cidMatch[1];
+            var qqLinks = document.querySelectorAll('a[href*="/x/cover/' + cid + '/"]');
+            for (var q = 0; q < qqLinks.length; q++) {
+              var a = qqLinks[q];
+              addEp(a.getAttribute('title') || a.innerText || a.textContent, a.getAttribute('href'));
+            }
+          }
+        } else if (curLower.indexOf('mgtv.com') >= 0) {
+          var mgMatch = curUrl.match(/\/b\/(\d+)/);
+          if (mgMatch) {
+            var mgCid = mgMatch[1];
+            var mgLinks = document.querySelectorAll('a[href*="/b/' + mgCid + '/"]');
+            for (var m = 0; m < mgLinks.length; m++) {
+              var ma = mgLinks[m];
+              addEp(ma.getAttribute('title') || ma.innerText || ma.textContent, ma.getAttribute('href'));
+            }
+          }
+        } else if (curLower.indexOf('iqiyi.com') >= 0) {
+          var iqSel = '.episode-item a, .qy-episode-num a, .album-list a, [class*="episode"] a[href*="iqiyi.com/v_"]';
+          var iqLinks = document.querySelectorAll(iqSel);
+          for (var iq = 0; iq < iqLinks.length; iq++) {
+            var ia = iqLinks[iq];
+            addEp(ia.getAttribute('title') || ia.innerText || ia.textContent, ia.getAttribute('href'));
+          }
+        } else if (curLower.indexOf('youku.com') >= 0) {
+          var ykSel = '.anthology-content a, [class*="episode"] a[href*="v_show"], [class*="anthology"] a[href*="v_show"]';
+          var ykLinks = document.querySelectorAll(ykSel);
+          for (var y = 0; y < ykLinks.length; y++) {
+            var ya = ykLinks[y];
+            addEp(ya.getAttribute('title') || ya.innerText || ya.textContent, ya.getAttribute('href'));
+          }
+        } else if (curLower.indexOf('cctv.com') >= 0) {
+          var ccLinks = document.querySelectorAll('[class*="episode"] a[href*="tv.cctv.com"], .playlist a[href*="tv.cctv.com"]');
+          for (var c = 0; c < ccLinks.length; c++) {
+            var ca = ccLinks[c];
+            addEp(ca.getAttribute('title') || ca.innerText || ca.textContent, ca.getAttribute('href'));
+          }
+        }
+      }
+
+      // 3. Generic fallback: common playlist/episode container links
+      if (results.length < 2) {
+        var genLinks = document.querySelectorAll('[class*="episode"] a, [class*="playlist"] a, [class*="anthology"] a');
+        for (var g = 0; g < genLinks.length; g++) {
+          if (results.length >= 120) break;
+          var ga = genLinks[g];
+          var txt = (ga.innerText || ga.textContent || '').trim();
+          if (txt.length > 0 && txt.length <= 16) {
+            addEp(txt, ga.getAttribute('href'));
+          }
+        }
+      }
+
+      // Find current episode index
+      var curNorm = curUrl.split('#')[0];
+      var curIdx = -1;
+      for (var k = 0; k < results.length; k++) {
+        if (results[k].url === curNorm || results[k].url.split('?')[0] === curNorm.split('?')[0]) {
+          curIdx = k;
+          break;
+        }
+      }
+
+      return JSON.stringify({
+        pageTitle: rawTitle,
+        currentIndex: curIdx,
+        episodes: results.slice(0, 150)
+      });
+    })();
+    """.trimIndent()
+
+  fun parseEvaluateResult(
+    rawEvalResult: String?,
+    fallbackUrl: String,
+    fallbackTitle: String,
+  ): ExtractedPlatformEpisodes {
+    val cleanFallbackShow = cleanDramaName(fallbackTitle)
+    val parsedJson =
+      runCatching {
+        if (rawEvalResult.isNullOrBlank() || rawEvalResult == "null") return@runCatching null
+        val decoded = JSONTokener(rawEvalResult).nextValue()
+        when (decoded) {
+          is String -> JSONObject(decoded)
+          is JSONObject -> decoded
+          else -> null
+        }
+      }.getOrNull()
+
+    val pageTitle = parsedJson?.optString("pageTitle").orEmpty().ifBlank { fallbackTitle }
+    val cleanShow = cleanDramaName(pageTitle).ifBlank { cleanFallbackShow.ifBlank { "LX解析播放" } }
+
+    val epsArr = parsedJson?.optJSONArray("episodes")
+    val built = mutableListOf<EpisodeItem>()
+    if (epsArr != null) {
+      for (i in 0 until epsArr.length()) {
+        val obj = epsArr.optJSONObject(i) ?: continue
+        val epUrl = obj.optString("url").trim()
+        if (epUrl.isBlank()) continue
+        val epTitle =
+          obj.optString("title").trim().ifBlank { "第${(i + 1).toString().padStart(2, '0')}集" }
+        built.add(
+          EpisodeItem(
+            index = built.size,
+            title = epTitle,
+            streamUrl = "",
+            webPlayUrl = toLxUrl(epUrl),
+          )
+        )
+      }
+    }
+
+    if (built.isEmpty()) {
+      return ExtractedPlatformEpisodes(
+        episodes =
+          listOf(
+            EpisodeItem(
+              index = 0,
+              title = "第01集",
+              streamUrl = "",
+              webPlayUrl = toLxUrl(fallbackUrl),
+            )
+          ),
+        currentIndex = 0,
+        cleanShowTitle = cleanShow,
+      )
+    }
+
+    val rawIdx = parsedJson?.optInt("currentIndex", -1) ?: -1
+    val safeIdx = if (rawIdx in built.indices) rawIdx else 0
+    return ExtractedPlatformEpisodes(
+      episodes = built,
+      currentIndex = safeIdx,
+      cleanShowTitle = cleanShow,
+    )
+  }
+
+  fun cleanDramaName(raw: String): String {
+    var s =
+      raw
+        .replace(Regex("[-_|·]\\s*(腾讯视频|爱奇艺|优酷|哔哩哔哩|bilibili|芒果TV|央视网|高清在线观看|在线观看|全集).*$"), "")
+        .replace(Regex("第\\s*[0-9一二三四五六七八九十百零]+\\s*[集期话]"), "")
+        .replace(Regex("\\bEP\\s*\\d+\\b", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("[《》【】\\[\\]()（）]"), " ")
+        .replace(Regex("(高清|蓝光|超清|完整版|未删减版|正片|全集|电视剧|电影|综艺|动漫)$"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    if (s.length > 24) s = s.take(24).trim()
+    return s
+  }
+
+  private fun toLxUrl(url: String): String =
+    if (url.startsWith(JiexiRepository.LX_PARSER_PREFIX)) url
+    else "${JiexiRepository.LX_PARSER_PREFIX}${URLEncoder.encode(url, "UTF-8")}"
+}
