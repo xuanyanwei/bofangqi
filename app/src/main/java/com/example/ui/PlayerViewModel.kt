@@ -375,6 +375,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
           return@launch
         }
 
+        if (com.example.service.OverlayFloatingState.isRunning.value) {
+          return@launch
+        }
         val itemBuilder = MediaItem.Builder().setUri(Uri.parse(episode.streamUrl))
         if (episode.streamUrl.contains(".m3u8", ignoreCase = true)) {
           itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -751,6 +754,35 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(settings = updated) }
     applySettingsToPlayer(updated)
     viewModelScope.launch { prefsRepo.saveSettings(updated) }
+  }
+
+  fun pauseAndStopForOverlay() {
+    saveCurrentProgressNow()
+    streamPrepareJob?.cancel()
+    streamPrepareJob = null
+    exoPlayer.playWhenReady = false
+    exoPlayer.pause()
+    exoPlayer.stop()
+    _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
+  }
+
+  fun resumeFromOverlay(positionMs: Long, wasPlaying: Boolean, useWebParser: Boolean) {
+    if (useWebParser) return
+    val currentEp = _uiState.value.currentEpisode
+    if (currentEp.streamUrl.isBlank()) return
+    if (exoPlayer.mediaItemCount > 0) {
+      if (positionMs > 0L) {
+        exoPlayer.seekTo(positionMs)
+      }
+      exoPlayer.prepare()
+      exoPlayer.playWhenReady = wasPlaying
+    } else {
+      selectEpisode(
+        index = _uiState.value.currentEpisodeIndex,
+        autoPlay = wasPlaying,
+        initialSeekMs = positionMs.takeIf { it > 0L },
+      )
+    }
   }
 
   fun saveCurrentProgressNow() {

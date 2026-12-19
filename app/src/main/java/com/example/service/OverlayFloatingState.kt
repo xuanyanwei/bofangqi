@@ -34,6 +34,15 @@ object OverlayFloatingState {
   @Volatile
   private var pendingSync: Boolean = false
 
+  fun markLaunching(widthDp: Float, positionMs: Long, useWebParser: Boolean) {
+    lastWidthDp = widthDp
+    lastPositionMs = positionMs
+    wasPlaying = true
+    lastUseWebParser = useWebParser
+    pendingSync = false
+    _isRunning.value = true
+  }
+
   fun markStarted(widthDp: Float, positionMs: Long, useWebParser: Boolean) {
     lastWidthDp = widthDp
     lastPositionMs = positionMs

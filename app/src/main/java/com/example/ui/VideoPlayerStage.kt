@@ -120,7 +120,6 @@ fun VideoPlayerStage(
   isInPipMode: Boolean,
   isFullscreen: Boolean,
   isPageFullscreen: Boolean,
-  isFloatingWindow: Boolean = false,
   onTogglePlayPause: () -> Unit,
   onNextEpisode: () -> Unit,
   onSeekTo: (Long) -> Unit,
@@ -152,8 +151,8 @@ fun VideoPlayerStage(
   var showVolumeSlider by remember { mutableStateOf(false) }
   var clockText by remember { mutableStateOf("00:00:00") }
 
-  val isAnyFullscreen = (isFullscreen || isPageFullscreen) && !isInPipMode && !isFloatingWindow
-  val hideChrome = isInPipMode || isFloatingWindow
+  val isAnyFullscreen = (isFullscreen || isPageFullscreen) && !isInPipMode
+  val hideChrome = isInPipMode
   val fillMode = if (isAnyFullscreen) uiState.settings.fullscreenFillMode else VideoFillMode.FIT
 
   // Live clock in top bar (#stats equivalent)
@@ -197,8 +196,8 @@ fun VideoPlayerStage(
       WebParserVideoView(
         url = uiState.currentEpisode.webPlayUrl.ifBlank { uiState.media.pageUrl },
         lineId = uiState.settings.selectedLineId,
-        isFullViewport = isAnyFullscreen || isFloatingWindow,
-        webObjectFit = if (isFloatingWindow) "contain" else fillMode.webObjectFit,
+        isFullViewport = isAnyFullscreen,
+        webObjectFit = fillMode.webObjectFit,
         modifier = Modifier.fillMaxSize(),
       )
     } else {
@@ -947,8 +946,19 @@ private fun WebParserVideoView(
       customViewCallback?.onCustomViewHidden()
       customFullscreenView = null
       customViewCallback = null
-      webViewRef?.stopLoading()
-      webViewRef?.destroy()
+      webViewRef?.let { wv ->
+        runCatching {
+          wv.evaluateJavascript(
+            "document.querySelectorAll('video,audio').forEach(function(m){m.pause();m.muted=true;m.src='';});",
+            null,
+          )
+        }
+        wv.stopLoading()
+        wv.onPause()
+        wv.loadUrl("about:blank")
+        wv.removeAllViews()
+        wv.destroy()
+      }
       webViewRef = null
     }
   }

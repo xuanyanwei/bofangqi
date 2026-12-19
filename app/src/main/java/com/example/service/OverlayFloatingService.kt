@@ -9,7 +9,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -19,7 +18,6 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -41,7 +39,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -83,8 +80,8 @@ class OverlayFloatingService : Service() {
     private const val NOTIFICATION_CHANNEL_ID = "cinema_overlay_channel"
     private const val NOTIFICATION_ID = 4102
 
-    private const val MIN_WIDTH_DP = 248f
-    private const val TOP_BAR_DP = 48f
+    private const val MIN_WIDTH_DP = 180f
+    private const val TOP_BAR_DP = 32f
     private const val MARGIN_DP = 8f
     private const val COLOR_BG = 0xFF0B0E14.toInt()
     private const val COLOR_BAR = 0xF2121824.toInt()
@@ -390,7 +387,7 @@ class OverlayFloatingService : Service() {
         elevation = dpToPx(12f).toFloat()
       }
 
-    // 1. Top drag & action bar (48dp height)
+    // 1. Minimal top drag bar (title only — no cluttered buttons)
     val topBar =
       LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -402,51 +399,19 @@ class OverlayFloatingService : Service() {
     val title =
       TextView(this).apply {
         setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
-        setPadding(dpToPx(10f), 0, dpToPx(2f), 0)
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        setPadding(dpToPx(10f), 0, dpToPx(10f), 0)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         gravity = Gravity.CENTER_VERTICAL
       }
     titleView = title
     topBar.addView(title)
 
-    topBar.addView(
-      createBarIconButton(
-        icon = OverlayGlyphDrawable(OverlayGlyph.MINUS),
-        contentDesc = getString(R.string.floating_window_shrink),
-        onClick = { resizeOverlayBy(-28f, showBadge = true) },
-      )
-    )
-    topBar.addView(
-      createBarIconButton(
-        icon = OverlayGlyphDrawable(OverlayGlyph.PLUS),
-        contentDesc = getString(R.string.floating_window_expand),
-        onClick = { resizeOverlayBy(28f, showBadge = true) },
-      )
-    )
-    topBar.addView(
-      createBarIconButton(
-        icon = OverlayGlyphDrawable(OverlayGlyph.RESTORE, tint = COLOR_CYAN),
-        contentDesc = getString(R.string.overlay_notification_return),
-        onClick = {
-          bringAppToFront()
-          stopSelf()
-        },
-      )
-    )
-    topBar.addView(
-      createBarIconButton(
-        icon = OverlayGlyphDrawable(OverlayGlyph.CLOSE),
-        contentDesc = getString(R.string.overlay_notification_close),
-        onClick = { stopSelf() },
-      )
-    )
-
-    // Drag anywhere on the top bar title area to reposition
-    attachMoveTouchListener(topBar, allowTapToggle = false)
-    attachMoveTouchListener(title, allowTapToggle = false)
+    // Drag anywhere on the top bar to reposition; double-tap returns to app
+    attachMoveTouchListener(topBar, allowTapToggle = false, allowDoubleTapRestore = true)
+    attachMoveTouchListener(title, allowTapToggle = false, allowDoubleTapRestore = true)
     root.addView(topBar)
 
     // 2. Content area (fills remaining 16:9 space)
@@ -459,31 +424,6 @@ class OverlayFloatingService : Service() {
     root.addView(content)
 
     return root
-  }
-
-  private fun createBarIconButton(
-    icon: Drawable,
-    contentDesc: String,
-    onClick: () -> Unit,
-  ): ImageButton {
-    val sizePx = dpToPx(48f)
-    return ImageButton(this).apply {
-      layoutParams = LinearLayout.LayoutParams(sizePx, dpToPx(TOP_BAR_DP))
-      background =
-        RippleDrawable(
-          ColorStateList.valueOf(0x33FFFFFF),
-          null,
-          GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.WHITE)
-          },
-        )
-      scaleType = ImageView.ScaleType.CENTER_INSIDE
-      setPadding(dpToPx(12f), dpToPx(14f), dpToPx(12f), dpToPx(14f))
-      setImageDrawable(icon)
-      contentDescription = contentDesc
-      setOnClickListener { onClick() }
-    }
   }
 
   private fun updateHeaderText() {
@@ -803,13 +743,18 @@ class OverlayFloatingService : Service() {
   }
 
   @SuppressLint("ClickableViewAccessibility")
-  private fun attachMoveTouchListener(target: View, allowTapToggle: Boolean) {
+  private fun attachMoveTouchListener(
+    target: View,
+    allowTapToggle: Boolean,
+    allowDoubleTapRestore: Boolean = false,
+  ) {
     val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
     var startRawX = 0f
     var startRawY = 0f
     var startWindowX = 0
     var startWindowY = 0
     var isDragging = false
+    var lastTapTimeMs = 0L
 
     val scaleDetector =
       if (allowTapToggle) {
@@ -864,15 +809,26 @@ class OverlayFloatingService : Service() {
           true
         }
         MotionEvent.ACTION_UP -> {
-          if (allowTapToggle && !isDragging) {
-            exoPlayer?.let { p ->
-              if (p.isPlaying) {
-                p.pause()
+          if (!isDragging) {
+            if (allowDoubleTapRestore) {
+              val now = System.currentTimeMillis()
+              if (now - lastTapTimeMs in 1..320L) {
+                lastTapTimeMs = 0L
+                bringAppToFront()
+                stopSelf()
               } else {
-                if (p.playbackState == Player.STATE_IDLE || p.playbackState == Player.STATE_ENDED) {
-                  p.prepare()
+                lastTapTimeMs = now
+              }
+            } else if (allowTapToggle) {
+              exoPlayer?.let { p ->
+                if (p.isPlaying) {
+                  p.pause()
+                } else {
+                  if (p.playbackState == Player.STATE_IDLE || p.playbackState == Player.STATE_ENDED) {
+                    p.prepare()
+                  }
+                  p.play()
                 }
-                p.play()
               }
             }
           }
@@ -881,17 +837,6 @@ class OverlayFloatingService : Service() {
         else -> false
       }
     }
-  }
-
-  private fun resizeOverlayBy(deltaDp: Float, showBadge: Boolean) {
-    currentWidthDp = (currentWidthDp + deltaDp).coerceIn(MIN_WIDTH_DP, computeMaxWidthDp())
-    applyWindowSizeAndClamp(showBadge = showBadge)
-    OverlayFloatingState.updateProgress(
-      currentPositionMs,
-      currentWidthDp,
-      if (currentUseWebParser) true else (exoPlayer?.isPlaying == true),
-      currentUseWebParser,
-    )
   }
 
   private fun applyWindowSizeAndClamp(showBadge: Boolean) {
@@ -947,8 +892,19 @@ class OverlayFloatingService : Service() {
     customViewCallback?.onCustomViewHidden()
     customFullscreenView = null
     customViewCallback = null
-    webView?.stopLoading()
-    webView?.destroy()
+    webView?.let { wv ->
+      runCatching {
+        wv.evaluateJavascript(
+          "document.querySelectorAll('video,audio').forEach(function(m){m.pause();m.muted=true;m.src='';});",
+          null,
+        )
+      }
+      wv.stopLoading()
+      wv.onPause()
+      wv.loadUrl("about:blank")
+      wv.removeAllViews()
+      wv.destroy()
+    }
     webView = null
   }
 
@@ -973,10 +929,6 @@ class OverlayFloatingService : Service() {
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, resources.displayMetrics).roundToInt()
 
   private enum class OverlayGlyph {
-    MINUS,
-    PLUS,
-    RESTORE,
-    CLOSE,
     PLAY,
   }
 
@@ -984,14 +936,6 @@ class OverlayFloatingService : Service() {
     private val glyph: OverlayGlyph,
     tint: Int = Color.WHITE,
   ) : Drawable() {
-    private val strokePaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = tint
-        style = Paint.Style.STROKE
-        strokeWidth = dpToPx(2f).toFloat()
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-      }
     private val fillPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = tint
@@ -1008,49 +952,23 @@ class OverlayFloatingService : Service() {
       val cy = t + h / 2f
       val r = minOf(w, h) * 0.42f
 
-      when (glyph) {
-        OverlayGlyph.MINUS -> {
-          canvas.drawLine(cx - r, cy, cx + r, cy, strokePaint)
-        }
-        OverlayGlyph.PLUS -> {
-          canvas.drawLine(cx - r, cy, cx + r, cy, strokePaint)
-          canvas.drawLine(cx, cy - r, cx, cy + r, strokePaint)
-        }
-        OverlayGlyph.CLOSE -> {
-          canvas.drawLine(cx - r * 0.8f, cy - r * 0.8f, cx + r * 0.8f, cy + r * 0.8f, strokePaint)
-          canvas.drawLine(cx + r * 0.8f, cy - r * 0.8f, cx - r * 0.8f, cy + r * 0.8f, strokePaint)
-        }
-        OverlayGlyph.RESTORE -> {
-          val x1 = cx - r * 0.85f
-          val y1 = cy + r * 0.85f
-          val x2 = cx + r * 0.85f
-          val y2 = cy - r * 0.85f
-          canvas.drawLine(x1, y1, x2, y2, strokePaint)
-          canvas.drawLine(x2 - r * 0.7f, y2, x2, y2, strokePaint)
-          canvas.drawLine(x2, y2 + r * 0.7f, x2, y2, strokePaint)
-          canvas.drawLine(x1 + r * 0.7f, y1, x1, y1, strokePaint)
-          canvas.drawLine(x1, y1 - r * 0.7f, x1, y1, strokePaint)
-        }
-        OverlayGlyph.PLAY -> {
-          val path =
-            android.graphics.Path().apply {
-              moveTo(cx - r * 0.65f, cy - r * 0.85f)
-              lineTo(cx + r * 0.9f, cy)
-              lineTo(cx - r * 0.65f, cy + r * 0.85f)
-              close()
-            }
-          canvas.drawPath(path, fillPaint)
-        }
+      if (glyph == OverlayGlyph.PLAY) {
+        val path =
+          android.graphics.Path().apply {
+            moveTo(cx - r * 0.65f, cy - r * 0.85f)
+            lineTo(cx + r * 0.9f, cy)
+            lineTo(cx - r * 0.65f, cy + r * 0.85f)
+            close()
+          }
+        canvas.drawPath(path, fillPaint)
       }
     }
 
     override fun setAlpha(alpha: Int) {
-      strokePaint.alpha = alpha
       fillPaint.alpha = alpha
     }
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
-      strokePaint.colorFilter = colorFilter
       fillPaint.colorFilter = colorFilter
     }
 
