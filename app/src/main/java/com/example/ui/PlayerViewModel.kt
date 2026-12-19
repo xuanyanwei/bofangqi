@@ -551,10 +551,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun openPlatformVideoWithLx(videoUrl: String, extracted: ExtractedPlatformEpisodes) {
+  fun openPlatformVideoWithLx(
+    videoUrl: String,
+    extracted: ExtractedPlatformEpisodes,
+    searchQuery: String = "",
+  ) {
     val cleanUrl = videoUrl.trim()
     if (cleanUrl.isBlank()) return
-    val cleanName = extracted.cleanShowTitle.ifBlank { "LX解析播放" }
+    val cleanExtractedTitle =
+      extracted.cleanShowTitle.takeIf { !PlatformEpisodeExtractor.isGenericTitle(it) }.orEmpty()
+    val cleanQueryTitle = PlatformEpisodeExtractor.cleanDramaName(searchQuery)
+    val cleanName =
+      cleanExtractedTitle.ifBlank { cleanQueryTitle.ifBlank { "LX解析播放" } }
     val lxEpisodes =
       if (extracted.episodes.isNotEmpty()) extracted.episodes
       else {
@@ -609,32 +617,72 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     // Layer 2: Automatically match multi-episode sources from MacCMS APIs in the background
-    if (cleanName.length >= 2 && cleanName != "LX解析播放") {
-      matchRemoteEpisodesInBackground(targetMediaId = id, showTitle = cleanName)
+    val searchTerms =
+      listOf(cleanName, cleanQueryTitle)
+        .filter { it.length >= 2 && !PlatformEpisodeExtractor.isGenericTitle(it) }
+        .distinct()
+    if (searchTerms.isNotEmpty()) {
+      matchRemoteEpisodesInBackground(
+        targetMediaId = id,
+        searchTerms = searchTerms,
+        promoteIfSingleEpisode = lxEpisodes.size <= 1,
+      )
     }
   }
 
-  private fun matchRemoteEpisodesInBackground(targetMediaId: String, showTitle: String) {
+  private fun matchRemoteEpisodesInBackground(
+    targetMediaId: String,
+    searchTerms: List<String>,
+    promoteIfSingleEpisode: Boolean,
+  ) {
     episodeMatchJob =
       viewModelScope.launch {
-        val searchResults = jiexiRepo.searchVideos(showTitle).getOrNull().orEmpty()
-        if (searchResults.isEmpty()) return@launch
-        val normalizedTarget = showTitle.lowercase().replace(Regex("\\s+"), "")
-        val bestCandidates =
-          searchResults
-            .filter { item ->
-              val t = item.title.lowercase().replace(Regex("\\s+"), "")
-              t == normalizedTarget || t.startsWith(normalizedTarget) || normalizedTarget.startsWith(t)
-            }
-            .take(3)
+        data class Candidate(
+          val item: SearchResultItem,
+          val score: Int,
+        )
+
+        var chosenTerm = searchTerms.first()
+        var bestCandidates = emptyList<SearchResultItem>()
+        for (term in searchTerms) {
+          val searchResults = jiexiRepo.searchVideos(term).getOrNull().orEmpty()
+          if (searchResults.isEmpty()) continue
+          val normalizedTarget = term.lowercase().replace(Regex("\\s+"), "")
+          val scored =
+            searchResults
+              .mapNotNull { item ->
+                val t = item.title.lowercase().replace(Regex("\\s+"), "")
+                val score =
+                  when {
+                    t == normalizedTarget -> 100
+                    t.startsWith(normalizedTarget) -> 80
+                    normalizedTarget.startsWith(t) && t.length >= 2 -> 60
+                    t.contains(normalizedTarget) -> 40
+                    else -> 0
+                  }
+                if (score > 0) Candidate(item, score) else null
+              }
+              .sortedByDescending { it.score }
+              .map { it.item }
+              .take(3)
+          if (scored.isNotEmpty()) {
+            chosenTerm = term
+            bestCandidates = scored
+            break
+          }
+        }
         if (bestCandidates.isEmpty()) return@launch
 
+        var matchedShowTitle: String? = null
         val extraSources = mutableListOf<com.example.model.SourceFlag>()
         for (cand in bestCandidates) {
           val loaded = jiexiRepo.loadMediaFromPageUrl(cand.pageUrl, cand.title).getOrNull() ?: continue
           val bestGroup =
             loaded.sources.maxByOrNull { it.episodes.size } ?: continue
           if (bestGroup.episodes.size > 1) {
+            if (matchedShowTitle == null && !PlatformEpisodeExtractor.isGenericTitle(loaded.title)) {
+              matchedShowTitle = loaded.title
+            }
             val cleanFlag =
               bestGroup.name.substringBefore("·").ifBlank { cand.sourceLabel }
             extraSources.add(
@@ -647,14 +695,62 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (extraSources.isEmpty()) return@launch
 
+        var updatedMediaSnapshot: VideoMedia? = null
+        var promotedEpCount = 0
         _uiState.update { state ->
           if (state.media.id != targetMediaId) return@update state
           val mergedSources =
             (state.media.sources + extraSources).distinctBy { it.name }
-          state.copy(media = state.media.copy(sources = mergedSources))
+          val shouldPromote =
+            promoteIfSingleEpisode && state.media.episodes.size <= 1
+          val bestSourceIndex =
+            if (shouldPromote) {
+              mergedSources.indices
+                .filter { it > 0 }
+                .maxByOrNull { mergedSources[it].episodes.size }
+                ?: state.media.selectedSourceIndex
+            } else {
+              state.media.selectedSourceIndex
+            }
+          val nextEpisodes =
+            if (shouldPromote && bestSourceIndex in mergedSources.indices) {
+              mergedSources[bestSourceIndex].episodes
+            } else {
+              state.media.episodes
+            }
+          if (shouldPromote) {
+            promotedEpCount = nextEpisodes.size
+          }
+          val nextTitle =
+            if (PlatformEpisodeExtractor.isGenericTitle(state.media.title) && !matchedShowTitle.isNullOrBlank()) {
+              matchedShowTitle!!
+            } else if (state.media.title == "LX解析播放" && !matchedShowTitle.isNullOrBlank()) {
+              matchedShowTitle!!
+            } else {
+              state.media.title
+            }
+          val nextMedia =
+            state.media.copy(
+              title = nextTitle,
+              sources = mergedSources,
+              selectedSourceIndex = bestSourceIndex,
+              episodes = nextEpisodes,
+            )
+          updatedMediaSnapshot = nextMedia
+          state.copy(
+            media = nextMedia,
+            currentEpisodeIndex = state.currentEpisodeIndex.coerceIn(0, (nextEpisodes.size - 1).coerceAtLeast(0)),
+          )
         }
-        val firstMatchCount = extraSources.maxOf { it.episodes.size }
-        showStatus("已匹配到完整选集（最多 $firstMatchCount 集），可在「选集」中切换播放源")
+        updatedMediaSnapshot?.let { media ->
+          prefsRepo.saveLastPlaybackSession(media, _uiState.value.currentEpisodeIndex)
+        }
+        val firstMatchCount = if (promotedEpCount > 0) promotedEpCount else extraSources.maxOf { it.episodes.size }
+        val displayTitle = matchedShowTitle ?: chosenTerm
+        showStatus(
+          if (promotedEpCount > 1) "已自动匹配《$displayTitle》完整选集（${firstMatchCount}集），点选集即可播放"
+          else "已匹配到《$displayTitle》完整选集（最多 ${firstMatchCount} 集），可在「选集」中切换播放源"
+        )
       }
   }
 

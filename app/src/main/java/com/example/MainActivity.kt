@@ -609,9 +609,9 @@ fun CinemaPlayerApp(
       platform = platform,
       query = kw,
       onDismiss = { activePlatformSearch = null },
-      onParseAndPlay = { videoUrl, extracted ->
+      onParseAndPlay = { videoUrl, extracted, searchQuery ->
         activePlatformSearch = null
-        viewModel.openPlatformVideoWithLx(videoUrl, extracted)
+        viewModel.openPlatformVideoWithLx(videoUrl, extracted, searchQuery)
       },
     )
   }

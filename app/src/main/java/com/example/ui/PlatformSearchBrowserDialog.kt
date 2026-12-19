@@ -67,7 +67,7 @@ fun PlatformSearchBrowserDialog(
   platform: VideoPlatform,
   query: String,
   onDismiss: () -> Unit,
-  onParseAndPlay: (videoUrl: String, extracted: ExtractedPlatformEpisodes) -> Unit,
+  onParseAndPlay: (videoUrl: String, extracted: ExtractedPlatformEpisodes, searchQuery: String) -> Unit,
 ) {
   val context = LocalContext.current
   val initialUrl = remember(platform, query) {
@@ -300,7 +300,7 @@ fun PlatformSearchBrowserDialog(
               onClick = {
                 val fallbackTitle =
                   PlatformEpisodeExtractor.cleanDramaName(pageTitle)
-                    .ifBlank { query.ifBlank { platform.name } }
+                    .ifBlank { PlatformEpisodeExtractor.cleanDramaName(query) }
                 val wv = webViewRef
                 if (wv != null) {
                   wv.evaluateJavascript(PlatformEpisodeExtractor.buildExtractJs()) { raw ->
@@ -309,8 +309,9 @@ fun PlatformSearchBrowserDialog(
                         rawEvalResult = raw,
                         fallbackUrl = currentUrl,
                         fallbackTitle = fallbackTitle,
+                        searchQuery = query,
                       )
-                    onParseAndPlay(currentUrl, extracted)
+                    onParseAndPlay(currentUrl, extracted, query)
                   }
                 } else {
                   val extracted =
@@ -318,8 +319,9 @@ fun PlatformSearchBrowserDialog(
                       rawEvalResult = null,
                       fallbackUrl = currentUrl,
                       fallbackTitle = fallbackTitle,
+                      searchQuery = query,
                     )
-                  onParseAndPlay(currentUrl, extracted)
+                  onParseAndPlay(currentUrl, extracted, query)
                 }
               },
               colors =

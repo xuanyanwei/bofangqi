@@ -14,12 +14,45 @@ data class ExtractedPlatformEpisodes(
 
 object PlatformEpisodeExtractor {
 
+  private val genericTitles =
+    setOf(
+      "腾讯视频",
+      "爱奇艺",
+      "优酷",
+      "优酷视频",
+      "哔哩哔哩",
+      "bilibili",
+      "b站",
+      "芒果tv",
+      "央视网",
+      "cctv",
+      "lx解析播放",
+      "首页",
+      "搜索",
+      "视频",
+      "在线观看",
+      "高清在线观看",
+      "中国领先的在线视频媒体平台",
+      "全网视频",
+      "正片",
+    )
+
   fun buildExtractJs(): String =
     """
     (function() {
       var curUrl = location.href;
       var curLower = curUrl.toLowerCase();
       var rawTitle = document.title || '';
+      var domTitle = '';
+      try {
+        var og = document.querySelector('meta[property="og:title"], meta[name="twitter:title"]');
+        if (og && og.content) domTitle = og.content.trim();
+        if (!domTitle) {
+          var tEl = document.querySelector('h1, [class*="video-title"], [class*="detail-title"], [class*="program-title"], [class*="title-text"], .mod_title');
+          if (tEl) domTitle = (tEl.innerText || tEl.textContent || '').trim();
+        }
+      } catch(e) {}
+
       var results = [];
       var seen = {};
 
@@ -67,16 +100,24 @@ object PlatformEpisodeExtractor {
         }
       } catch(e) {}
 
-      // 2. Platform-specific DOM extraction
+      // 2. Platform-specific DOM extraction (desktop + mobile pages)
       if (results.length < 2) {
         if (curLower.indexOf('v.qq.com') >= 0) {
-          var cidMatch = curUrl.match(/\/cover\/([a-zA-Z0-9]+)/);
+          var cidMatch = curUrl.match(/\/cover\/([a-zA-Z0-9]+)/) || curUrl.match(/[?&]cid=([a-zA-Z0-9]+)/);
           if (cidMatch) {
             var cid = cidMatch[1];
-            var qqLinks = document.querySelectorAll('a[href*="/x/cover/' + cid + '/"]');
+            var qqLinks = document.querySelectorAll('a[href*="/x/cover/' + cid + '/"], a[href*="cid=' + cid + '"]');
             for (var q = 0; q < qqLinks.length; q++) {
               var a = qqLinks[q];
               addEp(a.getAttribute('title') || a.innerText || a.textContent, a.getAttribute('href'));
+            }
+          }
+          if (results.length < 2) {
+            var mqLinks = document.querySelectorAll('.mod_episode a, [class*="episode"] a, [class*="ep-item"] a, [data-vid]');
+            for (var mq = 0; mq < mqLinks.length; mq++) {
+              var ma = mqLinks[mq];
+              var href = ma.getAttribute('href') || (ma.getAttribute('data-vid') && cidMatch ? ('https://v.qq.com/x/cover/' + cidMatch[1] + '/' + ma.getAttribute('data-vid') + '.html') : '');
+              if (href) addEp(ma.getAttribute('title') || ma.innerText || ma.textContent, href);
             }
           }
         } else if (curLower.indexOf('mgtv.com') >= 0) {
@@ -85,19 +126,19 @@ object PlatformEpisodeExtractor {
             var mgCid = mgMatch[1];
             var mgLinks = document.querySelectorAll('a[href*="/b/' + mgCid + '/"]');
             for (var m = 0; m < mgLinks.length; m++) {
-              var ma = mgLinks[m];
-              addEp(ma.getAttribute('title') || ma.innerText || ma.textContent, ma.getAttribute('href'));
+              var mgA = mgLinks[m];
+              addEp(mgA.getAttribute('title') || mgA.innerText || mgA.textContent, mgA.getAttribute('href'));
             }
           }
         } else if (curLower.indexOf('iqiyi.com') >= 0) {
-          var iqSel = '.episode-item a, .qy-episode-num a, .album-list a, [class*="episode"] a[href*="iqiyi.com/v_"]';
+          var iqSel = '.episode-item a, .qy-episode-num a, .album-list a, [class*="episode"] a[href*="iqiyi.com/v_"], [class*="album"] a[href*="iqiyi.com/v_"]';
           var iqLinks = document.querySelectorAll(iqSel);
           for (var iq = 0; iq < iqLinks.length; iq++) {
             var ia = iqLinks[iq];
             addEp(ia.getAttribute('title') || ia.innerText || ia.textContent, ia.getAttribute('href'));
           }
         } else if (curLower.indexOf('youku.com') >= 0) {
-          var ykSel = '.anthology-content a, [class*="episode"] a[href*="v_show"], [class*="anthology"] a[href*="v_show"]';
+          var ykSel = '.anthology-content a, [class*="episode"] a[href*="v_show"], [class*="anthology"] a[href*="v_show"], [class*="anthology"] a[href*="/video/"]';
           var ykLinks = document.querySelectorAll(ykSel);
           for (var y = 0; y < ykLinks.length; y++) {
             var ya = ykLinks[y];
@@ -114,7 +155,7 @@ object PlatformEpisodeExtractor {
 
       // 3. Generic fallback: common playlist/episode container links
       if (results.length < 2) {
-        var genLinks = document.querySelectorAll('[class*="episode"] a, [class*="playlist"] a, [class*="anthology"] a');
+        var genLinks = document.querySelectorAll('[class*="episode"] a, [class*="playlist"] a, [class*="anthology"] a, [class*="ep-list"] a');
         for (var g = 0; g < genLinks.length; g++) {
           if (results.length >= 120) break;
           var ga = genLinks[g];
@@ -125,18 +166,42 @@ object PlatformEpisodeExtractor {
         }
       }
 
-      // Find current episode index
+      // Find current episode index (exact URL match first, then path match only when query doesn't distinguish episodes)
       var curNorm = curUrl.split('#')[0];
       var curIdx = -1;
       for (var k = 0; k < results.length; k++) {
-        if (results[k].url === curNorm || results[k].url.split('?')[0] === curNorm.split('?')[0]) {
+        if (results[k].url === curNorm) {
           curIdx = k;
           break;
+        }
+      }
+      if (curIdx < 0) {
+        var curHasEpQuery = /[?&](p|vid|episode|ep)=/i.test(curNorm);
+        if (!curHasEpQuery) {
+          var curBase = curNorm.split('?')[0];
+          for (var k2 = 0; k2 < results.length; k2++) {
+            if (results[k2].url.split('?')[0] === curBase) {
+              curIdx = k2;
+              break;
+            }
+          }
+        } else {
+          var pMatch = curNorm.match(/[?&](p|vid)=([^&]+)/i);
+          if (pMatch) {
+            var needle = pMatch[1].toLowerCase() + '=' + pMatch[2];
+            for (var k3 = 0; k3 < results.length; k3++) {
+              if (results[k3].url.toLowerCase().indexOf(needle) >= 0) {
+                curIdx = k3;
+                break;
+              }
+            }
+          }
         }
       }
 
       return JSON.stringify({
         pageTitle: rawTitle,
+        domTitle: domTitle,
         currentIndex: curIdx,
         episodes: results.slice(0, 150)
       });
@@ -147,8 +212,8 @@ object PlatformEpisodeExtractor {
     rawEvalResult: String?,
     fallbackUrl: String,
     fallbackTitle: String,
+    searchQuery: String = "",
   ): ExtractedPlatformEpisodes {
-    val cleanFallbackShow = cleanDramaName(fallbackTitle)
     val parsedJson =
       runCatching {
         if (rawEvalResult.isNullOrBlank() || rawEvalResult == "null") return@runCatching null
@@ -160,8 +225,16 @@ object PlatformEpisodeExtractor {
         }
       }.getOrNull()
 
-    val pageTitle = parsedJson?.optString("pageTitle").orEmpty().ifBlank { fallbackTitle }
-    val cleanShow = cleanDramaName(pageTitle).ifBlank { cleanFallbackShow.ifBlank { "LX解析播放" } }
+    val domTitle = cleanDramaName(parsedJson?.optString("domTitle").orEmpty())
+    val pageTitle = cleanDramaName(parsedJson?.optString("pageTitle").orEmpty())
+    val cleanFallback = cleanDramaName(fallbackTitle)
+    val cleanQuery = cleanDramaName(searchQuery)
+
+    val cleanShow =
+      listOf(domTitle, pageTitle, cleanFallback, cleanQuery)
+        .firstOrNull { it.isNotBlank() && !isGenericTitle(it) }
+        .orEmpty()
+        .ifBlank { "LX解析播放" }
 
     val epsArr = parsedJson?.optJSONArray("episodes")
     val built = mutableListOf<EpisodeItem>()
@@ -208,10 +281,23 @@ object PlatformEpisodeExtractor {
     )
   }
 
+  fun isGenericTitle(raw: String): Boolean {
+    val norm = raw.trim().lowercase().replace(Regex("[\\s·\\-_|]+"), "")
+    if (norm.isBlank()) return true
+    if (norm in genericTitles.map { it.lowercase().replace(Regex("[\\s·\\-_|]+"), "") }) {
+      return true
+    }
+    return norm.contains("中国领先的在线视频") ||
+      norm.contains("正在加载") ||
+      norm.startsWith("about:blank")
+  }
+
   fun cleanDramaName(raw: String): String {
     var s =
       raw
-        .replace(Regex("[-_|·]\\s*(腾讯视频|爱奇艺|优酷|哔哩哔哩|bilibili|芒果TV|央视网|高清在线观看|在线观看|全集).*$"), "")
+        .trim()
+        .replace(Regex("^(腾讯视频|爱奇艺|优酷视频|优酷|哔哩哔哩|bilibili|B站|芒果TV|央视网|CCTV)\\s*[-_|·：:]+\\s*", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("[-_|·：:]+\\s*(腾讯视频|爱奇艺|优酷视频|优酷|哔哩哔哩|bilibili|B站|芒果TV|央视网|CCTV|高清在线观看|在线观看|全集|中国领先的在线视频.*).*$", RegexOption.IGNORE_CASE), "")
         .replace(Regex("第\\s*[0-9一二三四五六七八九十百零]+\\s*[集期话]"), "")
         .replace(Regex("\\bEP\\s*\\d+\\b", RegexOption.IGNORE_CASE), "")
         .replace(Regex("[《》【】\\[\\]()（）]"), " ")
@@ -219,7 +305,7 @@ object PlatformEpisodeExtractor {
         .replace(Regex("\\s+"), " ")
         .trim()
     if (s.length > 24) s = s.take(24).trim()
-    return s
+    return if (isGenericTitle(s)) "" else s
   }
 
   private fun toLxUrl(url: String): String =

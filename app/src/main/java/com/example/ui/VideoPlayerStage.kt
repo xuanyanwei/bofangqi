@@ -196,6 +196,232 @@ fun VideoPlayerStage(
     }
   }
 
+  if (uiState.settings.useWebParser && !hideChrome) {
+    Column(modifier = modifier.background(Color.Black)) {
+      // Dedicated non-overlapping top bar for WebParser mode
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .background(Color(0xFF0A0D14))
+            .then(
+              if (isAnyFullscreen)
+                Modifier.windowInsetsPadding(
+                  WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                )
+              else Modifier
+            )
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(
+          onClick = onBackClick,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_player_back"),
+        ) {
+          Icon(
+            Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = if (isFullscreen || isPageFullscreen) "退出全屏" else "返回",
+            tint = Color.White,
+          )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "【${uiState.media.title}】 ${uiState.currentEpisode.title}",
+            color = Color.White,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = clockText,
+              color = Color.White.copy(alpha = 0.78f),
+              style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
+            )
+            Text(
+              text = "网页解析 · ${uiState.currentLine.name}",
+              color = CinemaCyan,
+              style = MaterialTheme.typography.labelSmall,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        if (isAnyFullscreen) {
+          Surface(
+            onClick = onCycleFillMode,
+            color = Color.White.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.padding(end = 4.dp).testTag("btn_video_fill_mode"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(Icons.Default.AspectRatio, contentDescription = "画面比例", tint = CinemaCyan, modifier = Modifier.size(14.dp))
+              Text(fillMode.label, color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
+
+        if ((isFullscreen || isPageFullscreen) && onOpenFullscreenDrawer != null) {
+          Surface(
+            onClick = onOpenFullscreenDrawer,
+            color = Color.White.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.padding(end = 4.dp).testTag("btn_fullscreen_episodes"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+              Text("选集", color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
+
+        IconButton(
+          onClick = onOpenVideoInfo,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_video_info"),
+        ) {
+          Icon(Icons.Outlined.Info, contentDescription = "视频统计信息", tint = Color.White)
+        }
+
+        IconButton(
+          onClick = onOpenSettingsSheet,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_player_settings"),
+        ) {
+          Icon(Icons.Outlined.Settings, contentDescription = "播放设置", tint = Color.White)
+        }
+      }
+
+      // Unobstructed WebView region
+      Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
+        WebParserVideoView(
+          url = uiState.currentEpisode.webPlayUrl.ifBlank { uiState.media.pageUrl },
+          lineId = uiState.settings.selectedLineId,
+          isFullViewport = isAnyFullscreen,
+          webObjectFit = fillMode.webObjectFit,
+          onStreamSniffed = onStreamSniffed,
+          modifier = Modifier.fillMaxSize(),
+        )
+
+        androidx.compose.animation.AnimatedVisibility(
+          visible = uiState.statusMessage != null,
+          enter = fadeIn(),
+          exit = fadeOut(),
+          modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp),
+        ) {
+          Surface(
+            color = Color(0xDD0F172A),
+            shape = RoundedCornerShape(20.dp),
+          ) {
+            Text(
+              text = uiState.statusMessage.orEmpty(),
+              color = Color.White,
+              style = MaterialTheme.typography.labelMedium,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            )
+          }
+        }
+      }
+
+      // Dedicated non-overlapping bottom bar for WebParser mode
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .background(Color(0xFF0A0D14))
+            .then(
+              if (isAnyFullscreen)
+                Modifier.windowInsetsPadding(
+                  WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                )
+              else Modifier
+            )
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          val hasNativeStream =
+            uiState.currentEpisode.streamUrl.isNotBlank() || !uiState.sniffedStreamUrl.isNullOrBlank()
+          if (hasNativeStream) {
+            Surface(
+              onClick = { onToggleWebParser(false) },
+              color = CinemaCyan,
+              shape = RoundedCornerShape(16.dp),
+              modifier = Modifier.testTag("btn_back_native_hls"),
+            ) {
+              Text(
+                "切至原生播放器",
+                color = Color(0xFF061018),
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+              )
+            }
+          }
+          if (uiState.hasNextEpisode) {
+            Surface(
+              onClick = onNextEpisode,
+              color = Color.White.copy(alpha = 0.16f),
+              shape = RoundedCornerShape(16.dp),
+            ) {
+              Text(
+                "下一集",
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+              )
+            }
+          }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(
+            onClick = onToggleFullscreen,
+            modifier = Modifier.size(48.dp).testTag("btn_web_fullscreen"),
+          ) {
+            Icon(
+              if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+              contentDescription = if (isFullscreen) "退出全屏" else "全屏",
+              tint = Color.White,
+              modifier = Modifier.size(26.dp),
+            )
+          }
+          IconButton(onClick = onEnterPip, modifier = Modifier.size(48.dp)) {
+            Icon(
+              Icons.Default.PictureInPictureAlt,
+              contentDescription = "画中画",
+              tint = Color.White,
+              modifier = Modifier.size(21.dp),
+            )
+          }
+          if (!isFullscreen) {
+            IconButton(
+              onClick = onTogglePageFullscreen,
+              modifier = Modifier.size(48.dp).testTag("btn_web_page_fullscreen"),
+            ) {
+              Icon(
+                Icons.Default.CropFree,
+                contentDescription = if (isPageFullscreen) "退出页面全屏" else "页面全屏",
+                tint = if (isPageFullscreen) CinemaCyan else Color.White,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+    return
+  }
+
   Box(modifier = modifier.background(Color.Black)) {
     // 1. Video Rendering Surface (ExoPlayer HLS or WebView Parser fallback)
     if (uiState.settings.useWebParser) {
