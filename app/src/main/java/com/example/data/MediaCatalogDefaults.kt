@@ -31,112 +31,20 @@ object MediaCatalogDefaults {
   val defaultBlockedWords: List<String> =
     listOf("色", "操", "妈", "逼", "滚", "网址", "AV", "黄片", "网站", "广告", "会", "关注", "wx", "微信", "qq", "QQ")
 
-  fun createDefaultDiRenJieMedia(): VideoMedia {
-    val episodes =
-      (1..27).map { ep ->
-        val padded = ep.toString().padStart(2, '0')
-        val epLabel = "第${padded}集"
-        val encodedEp = URLEncoder.encode(epLabel, "UTF-8")
-        val m3u8Url = "https://p.bvvvvvvvvv1f.com/video/shentandirenjie1/$encodedEp/index.m3u8"
-        EpisodeItem(
-          index = ep - 1,
-          title = epLabel,
-          streamUrl = m3u8Url,
-          webPlayUrl = "",
-        )
-      }
-    return VideoMedia(
-      id = "index30639",
-      title = "神探狄仁杰1",
-      pageUrl = "maccms:bfzy:30639",
-      danmakuId = "shentandirenjie1",
-      sources = listOf(SourceFlag(id = "bfzym3u8", name = "暴风资源·BFZY")),
+  fun createEmptyMedia(): VideoMedia =
+    VideoMedia(
+      id = "",
+      title = "暂无播放",
+      pageUrl = "",
+      danmakuId = "",
+      sources = emptyList(),
       selectedSourceIndex = 0,
-      episodes = episodes,
-      viewerCount = 33,
+      episodes = emptyList(),
+      viewerCount = 0,
     )
-  }
 
-  fun initialDanmakuForEpisode(danmakuId: String, episodeIndex: Int): List<DanmakuItem> {
-    val epNum = episodeIndex + 1
-    if (!danmakuId.contains("shentandirenjie", ignoreCase = true)) {
-      return emptyList()
-    }
-    return listOf(
-      DanmakuItem(
-        id = "seed_${epNum}_1",
-        text = "神探狄仁杰第一部 第${epNum.toString().padStart(2, '0')}集 打卡！",
-        timeMs = 2_000L,
-        colorArgb = 0xFF89D5FF,
-        mode = DanmakuMode.TOP,
-        size = DanmakuSize.STANDARD,
-        sentAt = "03-29 19:40",
-      ),
-      DanmakuItem(
-        id = "seed_${epNum}_2",
-        text = "大人，此事背后定有蹊跷",
-        timeMs = 5_500L,
-        colorArgb = 0xFFFFFFFF,
-        mode = DanmakuMode.SCROLL,
-        size = DanmakuSize.STANDARD,
-        sentAt = "03-29 19:42",
-      ),
-      DanmakuItem(
-        id = "seed_${epNum}_3",
-        text = "元芳，你怎么看？",
-        timeMs = 9_000L,
-        colorArgb = 0xFFFFD302,
-        mode = DanmakuMode.SCROLL,
-        size = DanmakuSize.LARGE,
-        sentAt = "03-29 19:45",
-      ),
-      DanmakuItem(
-        id = "seed_${epNum}_4",
-        text = "大人真乃神人也！",
-        timeMs = 14_000L,
-        colorArgb = 0xFFA0EE00,
-        mode = DanmakuMode.SCROLL,
-        size = DanmakuSize.STANDARD,
-        sentAt = "03-29 19:50",
-      ),
-      DanmakuItem(
-        id = "seed_${epNum}_5",
-        text = "梁冠华老师台词功底太强了",
-        timeMs = 20_000L,
-        colorArgb = 0xFFFFFFFF,
-        mode = DanmakuMode.SCROLL,
-        size = DanmakuSize.STANDARD,
-        sentAt = "03-29 20:01",
-      ),
-      DanmakuItem(
-        id = "seed_${epNum}_6",
-        text = "使团惊魂经典百看不厌",
-        timeMs = 28_000L,
-        colorArgb = 0xFFFB7299,
-        mode = DanmakuMode.BOTTOM,
-        size = DanmakuSize.STANDARD,
-        sentAt = "03-29 20:05",
-      ),
-      DanmakuItem(
-        id = "seed_${epNum}_7",
-        text = "BGM一响起鸡皮疙瘩起来了",
-        timeMs = 36_000L,
-        colorArgb = 0xFF89D5FF,
-        mode = DanmakuMode.SCROLL,
-        size = DanmakuSize.STANDARD,
-        sentAt = "03-29 20:10",
-      ),
-      DanmakuItem(
-        id = "seed_${epNum}_8",
-        text = "前方高能推理开始！",
-        timeMs = 45_000L,
-        colorArgb = 0xFFFF7204,
-        mode = DanmakuMode.TOP,
-        size = DanmakuSize.STANDARD,
-        sentAt = "03-29 20:14",
-      ),
-    )
-  }
+  fun initialDanmakuForEpisode(danmakuId: String, episodeIndex: Int): List<DanmakuItem> =
+    emptyList()
 
   val videoPlatforms: List<com.example.model.VideoPlatform> =
     listOf(
@@ -185,5 +93,5 @@ object MediaCatalogDefaults {
     )
 
   val hotSearchSuggestions: List<String> =
-    listOf("我是刑警", "神探狄仁杰", "大唐狄公案", "神探狄仁杰1", "琅琊榜", "庆余年")
+    listOf("我是刑警", "大唐狄公案", "琅琊榜", "庆余年")
 }

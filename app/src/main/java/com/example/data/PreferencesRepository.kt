@@ -209,7 +209,12 @@ class PreferencesRepository(private val context: Context) {
     }
   }
 
+  suspend fun clearSearchHistory() {
+    context.cinemaDataStore.edit { prefs -> prefs.remove(Keys.SEARCH_HISTORY) }
+  }
+
   suspend fun saveLastPlaybackSession(media: VideoMedia, episodeIndex: Int) {
+    if (media.id.isBlank() || media.episodes.isEmpty()) return
     val root =
       JSONObject().apply {
         put("episodeIndex", episodeIndex)
@@ -242,6 +247,7 @@ class PreferencesRepository(private val context: Context) {
     val raw = context.cinemaDataStore.data.first()[Keys.LAST_SESSION_JSON] ?: return null
     return runCatching {
       val root = JSONObject(raw)
+      if (root.optString("id") == "index30639") return null
       val episodes = jsonToEpisodes(root.getJSONArray("episodes"))
       if (episodes.isEmpty()) return null
       val sourcesArr = root.optJSONArray("sources")

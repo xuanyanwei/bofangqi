@@ -50,7 +50,6 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -146,9 +145,6 @@ fun VideoPlayerStage(
   onClearStatus: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val context = LocalContext.current
-  val activity = remember(context) { context.findActivity() }
-
   var controlsVisible by remember { mutableStateOf(true) }
   var isSeeking by remember { mutableStateOf(false) }
   var seekFraction by remember { mutableFloatStateOf(0f) }
@@ -194,6 +190,37 @@ fun VideoPlayerStage(
       delay(1_200L)
       gestureHudText = null
     }
+  }
+
+  if (!uiState.hasMedia) {
+    Box(
+      modifier = modifier.background(Color(0xFF0A0D14)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(24.dp),
+      ) {
+        Icon(
+          Icons.Default.PlayArrow,
+          contentDescription = null,
+          tint = CinemaCyan.copy(alpha = 0.7f),
+          modifier = Modifier.size(40.dp),
+        )
+        Text(
+          text = "暂无播放内容",
+          color = Color.White,
+          style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+          text = "请在下方「搜索」页查找影片后开始观看",
+          color = Color.White.copy(alpha = 0.65f),
+          style = MaterialTheme.typography.bodySmall,
+        )
+      }
+    }
+    return
   }
 
   if (uiState.settings.useWebParser && !hideChrome) {
@@ -444,11 +471,8 @@ fun VideoPlayerStage(
 
     // 3. Touch Gesture Catcher (native ExoPlayer mode only so WebView stays interactive)
     if (!hideChrome && !uiState.settings.useWebParser) {
-      var dragBrightness by remember {
-        mutableFloatStateOf(
-          activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
-        )
-      }
+      val latestVolume by rememberUpdatedState(uiState.volume)
+      val latestOnChangeVolume by rememberUpdatedState(onChangeVolume)
       Box(
         modifier =
           Modifier.fillMaxSize()
@@ -474,25 +498,28 @@ fun VideoPlayerStage(
                 },
               )
             }
-            .pointerInput(uiState.volume) {
+            .pointerInput(Unit) {
+              var dragVolume = latestVolume
+              var lastSentPct = -1
               detectVerticalDragGestures(
+                onDragStart = {
+                  dragVolume = latestVolume
+                  lastSentPct = (dragVolume * 100).roundToInt()
+                },
                 onVerticalDrag = { change, dragAmount ->
                   change.consume()
-                  val delta = -dragAmount / (size.height.toFloat().coerceAtLeast(300f))
-                  if (change.position.x < size.width / 2f) {
-                    dragBrightness = (dragBrightness + delta).coerceIn(0.05f, 1.0f)
-                    activity?.window?.let { win ->
-                      val lp = win.attributes
-                      lp.screenBrightness = dragBrightness
-                      win.attributes = lp
-                    }
-                    gestureHudText = "亮度 ${(dragBrightness * 100).roundToInt()}%"
-                  } else {
-                    val nextVol = (uiState.volume + delta).coerceIn(0f, 1f)
-                    onChangeVolume(nextVol)
-                    gestureHudText = "音量 ${(nextVol * 100).roundToInt()}%"
+                  val travelPx = (size.height.toFloat() * 0.7f).coerceAtLeast(220f)
+                  dragVolume = (dragVolume - dragAmount / travelPx).coerceIn(0f, 1f)
+                  val pct = (dragVolume * 100).roundToInt()
+                  if (pct != lastSentPct) {
+                    lastSentPct = pct
+                    latestOnChangeVolume(dragVolume)
                   }
-                }
+                  gestureHudText = "音量 $pct%"
+                },
+                onDragEnd = {
+                  latestOnChangeVolume(dragVolume)
+                },
               )
             }
       )
@@ -561,7 +588,7 @@ fun VideoPlayerStage(
       }
     }
 
-    // 5. Gesture HUD Pill (Brightness / Volume / Double-tap seek)
+    // 5. Gesture HUD Pill (Volume / Double-tap seek)
     if (!hideChrome && gestureHudText != null) {
       Surface(
         modifier = Modifier.align(Alignment.Center),
@@ -575,7 +602,7 @@ fun VideoPlayerStage(
         ) {
           Icon(
             imageVector =
-              if (gestureHudText!!.startsWith("亮度")) Icons.Default.Brightness6
+              if (gestureHudText!!.contains("音量 0%")) Icons.AutoMirrored.Filled.VolumeOff
               else Icons.AutoMirrored.Filled.VolumeUp,
             contentDescription = null,
             tint = CinemaCyan,

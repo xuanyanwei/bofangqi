@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -81,7 +82,6 @@ fun VideoHeaderCard(
   uiState: PlayerUiState,
   onCantPlaySwitchClick: () -> Unit,
   onOpenVideoInfo: () -> Unit,
-  onRestoreDefault: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Card(
@@ -99,64 +99,63 @@ fun VideoHeaderCard(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-          text = "【${uiState.media.title}】 ${uiState.currentEpisode.title}",
+          text =
+            if (uiState.hasMedia) "【${uiState.media.title}】 ${uiState.currentEpisode.title}"
+            else "暂无播放内容",
           style = MaterialTheme.typography.titleMedium,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f),
         )
-        Surface(
-          color = MaterialTheme.colorScheme.primaryContainer,
-          shape = RoundedCornerShape(8.dp),
-        ) {
-          val activeSource =
-            uiState.media.sources.getOrNull(uiState.media.selectedSourceIndex)?.name ?: "BFZY"
-          Text(
-            text = activeSource,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-          )
+        if (uiState.hasMedia) {
+          Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = RoundedCornerShape(8.dp),
+          ) {
+            val activeSource =
+              uiState.media.sources.getOrNull(uiState.media.selectedSourceIndex)?.name ?: "在线"
+            Text(
+              text = activeSource,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
         }
       }
 
       Text(
-        text = "当前线路：${uiState.currentLine.name}",
+        text =
+          if (uiState.hasMedia) "当前线路：${uiState.currentLine.name}"
+          else "请在下方「搜索」页查找想看的影视",
         style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.primary,
+        color =
+          if (uiState.hasMedia) MaterialTheme.colorScheme.primary
+          else MaterialTheme.colorScheme.onSurfaceVariant,
       )
 
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        FilledTonalButton(
-          onClick = onCantPlaySwitchClick,
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-          modifier = Modifier.testTag("btn_cant_play_switch"),
+      if (uiState.hasMedia) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          Icon(Icons.Default.Router, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(6.dp))
-          Text(stringResource(R.string.cant_play_switch))
-        }
+          FilledTonalButton(
+            onClick = onCantPlaySwitchClick,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("btn_cant_play_switch"),
+          ) {
+            Icon(Icons.Default.Router, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.cant_play_switch))
+          }
 
-        AssistChip(
-          onClick = onOpenVideoInfo,
-          label = { Text(stringResource(R.string.video_info)) },
-          leadingIcon = {
-            Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
-          },
-          modifier = Modifier.testTag("btn_card_video_info"),
-        )
-
-        if (uiState.media.id != "index30639") {
           AssistChip(
-            onClick = onRestoreDefault,
-            label = { Text("恢复《神探狄仁杰1》") },
+            onClick = onOpenVideoInfo,
+            label = { Text(stringResource(R.string.video_info)) },
             leadingIcon = {
-              Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+              Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
             },
-            modifier = Modifier.testTag("btn_restore_default"),
+            modifier = Modifier.testTag("btn_card_video_info"),
           )
         }
       }
@@ -172,11 +171,12 @@ fun LowerContentTabs(
   onSelectSource: (Int) -> Unit,
   onUpdateSearchQuery: (String) -> Unit,
   onExecuteSearch: (String?) -> Unit,
+  onClearSearchHistory: () -> Unit,
   onOpenSearchResult: (SearchResultItem) -> Unit,
   onOpenPlatformSearch: (VideoPlatform, String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+  var selectedTab by rememberSaveable { mutableIntStateOf(if (uiState.hasMedia) 0 else 1) }
   val tabs =
     listOf(
       stringResource(R.string.tab_episodes) to "tab_episodes",
@@ -219,6 +219,7 @@ fun LowerContentTabs(
             uiState = uiState,
             onUpdateSearchQuery = onUpdateSearchQuery,
             onExecuteSearch = onExecuteSearch,
+            onClearSearchHistory = onClearSearchHistory,
             onOpenSearchResult = onOpenSearchResult,
             onOpenPlatformSearch = onOpenPlatformSearch,
           )
@@ -233,6 +234,20 @@ private fun EpisodesTabContent(
   onSelectEpisode: (Int) -> Unit,
   onSelectSource: (Int) -> Unit,
 ) {
+  if (uiState.media.episodes.isEmpty()) {
+    Box(
+      modifier = Modifier.fillMaxSize().padding(24.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Text(
+        text = "暂无选集，请先在「搜索」页查找并播放影片",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+    return
+  }
+
   Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -349,6 +364,7 @@ private fun SearchTabContent(
   uiState: PlayerUiState,
   onUpdateSearchQuery: (String) -> Unit,
   onExecuteSearch: (String?) -> Unit,
+  onClearSearchHistory: () -> Unit,
   onOpenSearchResult: (SearchResultItem) -> Unit,
   onOpenPlatformSearch: (VideoPlatform, String) -> Unit,
 ) {
@@ -425,17 +441,63 @@ private fun SearchTabContent(
             }
           }
 
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            val suggestions =
-              (uiState.searchHistory + MediaCatalogDefaults.hotSearchSuggestions).distinct().take(8)
-            suggestions.forEach { kw ->
-              AssistChip(
-                onClick = { onExecuteSearch(kw) },
-                label = { Text(kw) },
-              )
+          if (uiState.searchHistory.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  "搜索记录",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                  onClick = onClearSearchHistory,
+                  modifier =
+                    Modifier.minimumInteractiveComponentSize()
+                      .testTag("btn_clear_search_history"),
+                ) {
+                  Icon(
+                    Icons.Outlined.DeleteOutline,
+                    contentDescription = "清除搜索记录",
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(Modifier.width(4.dp))
+                  Text("清除记录")
+                }
+              }
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                uiState.searchHistory.forEach { kw ->
+                  AssistChip(
+                    onClick = { onExecuteSearch(kw) },
+                    label = { Text(kw) },
+                  )
+                }
+              }
+            }
+          }
+
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              "热门搜索",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              MediaCatalogDefaults.hotSearchSuggestions.forEach { kw ->
+                AssistChip(
+                  onClick = { onExecuteSearch(kw) },
+                  label = { Text(kw) },
+                )
+              }
             }
           }
 

@@ -41,7 +41,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class PlayerUiState(
-  val media: VideoMedia = MediaCatalogDefaults.createDefaultDiRenJieMedia(),
+  val media: VideoMedia = MediaCatalogDefaults.createEmptyMedia(),
   val currentEpisodeIndex: Int = 0,
   val settings: PlayerSettings = PlayerSettings(),
   val lines: List<ParsingLine> = MediaCatalogDefaults.defaultLines,
@@ -71,14 +71,20 @@ data class PlayerUiState(
   val sniffedStreamHeaders: Map<String, String> = emptyMap(),
   val isMatchingEpisodes: Boolean = false,
 ) {
+  val hasMedia: Boolean
+    get() = media.episodes.isNotEmpty()
+
   val currentEpisode: EpisodeItem
-    get() = media.episodes.getOrElse(currentEpisodeIndex) { media.episodes.first() }
+    get() =
+      media.episodes.getOrElse(currentEpisodeIndex) {
+        media.episodes.firstOrNull() ?: EpisodeItem(0, "", "", "")
+      }
 
   val currentLine: ParsingLine
     get() = lines.firstOrNull { it.id == settings.selectedLineId } ?: lines[1]
 
   val hasNextEpisode: Boolean
-    get() = currentEpisodeIndex < media.episodes.lastIndex
+    get() = media.episodes.isNotEmpty() && currentEpisodeIndex < media.episodes.lastIndex
 
   val technicalStats: VideoTechnicalStats
     get() =
@@ -115,6 +121,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
   private var introSkippedForCurrentEp = false
   private var outroTriggeredForCurrentEp = false
+  private var currentPreparedEpisodeIndex = -1
+  private var isSwitchingEpisode = false
+  private var lastAutoAdvanceAtMs = 0L
   private var lastSavedProgressMs = 0L
   private var autocompleteJob: kotlinx.coroutines.Job? = null
   private var streamPrepareJob: kotlinx.coroutines.Job? = null
@@ -134,11 +143,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isBuffering = buffering) }
         if (playbackState == Player.STATE_READY) {
           val dur = exoPlayer.duration.coerceAtLeast(0L)
+          val curIdx = _uiState.value.currentEpisodeIndex
+          if (_uiState.value.hasMedia) {
+            isSwitchingEpisode = false
+            currentPreparedEpisodeIndex = curIdx
+          }
           _uiState.update { it.copy(durationMs = dur, playerError = null) }
           maybeSkipIntro()
         } else if (playbackState == Player.STATE_ENDED) {
-          if (!_uiState.value.settings.isLoop && _uiState.value.hasNextEpisode) {
-            playNextEpisode()
+          val state = _uiState.value
+          if (!state.settings.isLoop && state.hasNextEpisode) {
+            advanceToNextEpisodeOnce(state.currentEpisodeIndex, "播放完毕，自动播放下一集")
           }
         }
       }
@@ -255,10 +270,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
           )
         }
       } else {
-        val media = _uiState.value.media
-        val progressMap = prefsRepo.getAllEpisodeProgress(media.id, media.episodes.size)
-        _uiState.update { it.copy(episodeProgressMap = progressMap) }
-        selectEpisode(0, autoPlay = true)
+        _uiState.update {
+          it.copy(
+            media = MediaCatalogDefaults.createEmptyMedia(),
+            currentEpisodeIndex = 0,
+            isBuffering = false,
+            isPlaying = false,
+            playerError = null,
+            currentPositionMs = 0L,
+            durationMs = 0L,
+          )
+        }
       }
     }
   }
@@ -266,7 +288,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   private fun startPositionTicker() {
     viewModelScope.launch {
       while (isActive) {
-        if (!_uiState.value.settings.useWebParser) {
+        val state = _uiState.value
+        if (state.hasMedia && !state.settings.useWebParser && !isSwitchingEpisode &&
+          currentPreparedEpisodeIndex == state.currentEpisodeIndex
+        ) {
           val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
           val dur = exoPlayer.duration.coerceAtLeast(0L)
           val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
@@ -277,13 +302,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
               bufferedPositionMs = buf,
             )
           }
-          checkOutroSkip(pos, dur)
-          if (exoPlayer.isPlaying && kotlin.math.abs(pos - lastSavedProgressMs) >= 3_000L) {
-            lastSavedProgressMs = pos
-            val state = _uiState.value
-            prefsRepo.saveEpisodeProgress(state.media.id, state.currentEpisodeIndex, pos)
-            _uiState.update { s ->
-              s.copy(episodeProgressMap = s.episodeProgressMap + (s.currentEpisodeIndex to pos))
+          if (exoPlayer.isPlaying) {
+            checkOutroSkip(pos, dur)
+            if (kotlin.math.abs(pos - lastSavedProgressMs) >= 3_000L) {
+              lastSavedProgressMs = pos
+              prefsRepo.saveEpisodeProgress(state.media.id, state.currentEpisodeIndex, pos)
+              _uiState.update { s ->
+                s.copy(episodeProgressMap = s.episodeProgressMap + (s.currentEpisodeIndex to pos))
+              }
             }
           }
         }
@@ -312,16 +338,33 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
   private fun checkOutroSkip(posMs: Long, durMs: Long) {
     val state = _uiState.value
-    if (!outroTriggeredForCurrentEp && state.settings.skipOutroEnabled && durMs > 30_000L) {
-      val outroMs = state.settings.skipOutroSec * 1000L
-      if (outroMs > 0L && durMs - posMs in 1..outroMs) {
-        outroTriggeredForCurrentEp = true
-        if (state.hasNextEpisode) {
-          showStatus("即将跳过片尾，自动播放下一集")
-          playNextEpisode()
-        }
-      }
+    if (isSwitchingEpisode || outroTriggeredForCurrentEp) return
+    if (currentPreparedEpisodeIndex != state.currentEpisodeIndex) return
+    if (!state.settings.skipOutroEnabled || !state.hasNextEpisode) return
+    if (posMs <= 10_000L || durMs <= 30_000L) return
+    val outroMs = state.settings.skipOutroSec * 1000L
+    if (outroMs > 0L && durMs - posMs in 1..outroMs) {
+      advanceToNextEpisodeOnce(state.currentEpisodeIndex, "已跳过片尾，自动播放下一集")
     }
+  }
+
+  private fun advanceToNextEpisodeOnce(expectedEpisodeIndex: Int, statusText: String) {
+    val state = _uiState.value
+    val now = System.currentTimeMillis()
+    if (isSwitchingEpisode || outroTriggeredForCurrentEp) return
+    if (expectedEpisodeIndex != state.currentEpisodeIndex) return
+    if (currentPreparedEpisodeIndex != expectedEpisodeIndex) return
+    if (now - lastAutoAdvanceAtMs < 2_500L) return
+    val nextIdx = expectedEpisodeIndex + 1
+    if (nextIdx >= state.media.episodes.size) return
+
+    outroTriggeredForCurrentEp = true
+    currentPreparedEpisodeIndex = -1
+    isSwitchingEpisode = true
+    lastAutoAdvanceAtMs = now
+    exoPlayer.pause()
+    showStatus(statusText)
+    selectEpisode(nextIdx, autoPlay = true)
   }
 
   fun selectEpisode(index: Int, autoPlay: Boolean = true, initialSeekMs: Long? = null) {
@@ -332,9 +375,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     sniffProbeJob?.cancel()
     triedSniffedUrls.clear()
     autoFallbackWebActive = false
+    isSwitchingEpisode = true
+    currentPreparedEpisodeIndex = -1
     introSkippedForCurrentEp = initialSeekMs != null
     outroTriggeredForCurrentEp = false
     lastSavedProgressMs = initialSeekMs ?: 0L
+    exoPlayer.pause()
+    exoPlayer.stop()
 
     _uiState.update {
       it.copy(
@@ -856,12 +903,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   fun quickMatchEpisodes(keyword: String) {
     val raw = keyword.trim()
     if (PlatformEpisodeExtractor.isGenericTitle(raw)) {
-      showStatus("请输入真实剧名/片名（如：神探狄仁杰），不要输集数或平台名")
+      showStatus("请输入真实剧名/片名（如：庆余年、琅琊榜），不要输集数或平台名")
       return
     }
     val clean = PlatformEpisodeExtractor.cleanDramaName(raw).ifBlank { raw }
     if (clean.length < 2 || PlatformEpisodeExtractor.isGenericTitle(clean)) {
-      showStatus("请输入真实剧名/片名（如：神探狄仁杰），不要输集数或平台名")
+      showStatus("请输入真实剧名/片名（如：庆余年、琅琊榜），不要输集数或平台名")
       return
     }
     val currentMediaId = _uiState.value.media.id
@@ -1175,21 +1222,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun restoreDefaultDiRenJie() {
-    val defaultMedia = MediaCatalogDefaults.createDefaultDiRenJieMedia()
+  fun clearSearchHistory() {
     viewModelScope.launch {
-      val progressMap =
-        prefsRepo.getAllEpisodeProgress(defaultMedia.id, defaultMedia.episodes.size)
-      _uiState.update { state ->
-        state.copy(
-          media = defaultMedia,
-          episodeProgressMap = progressMap,
-          settings = state.settings.copy(useWebParser = false),
-        )
-      }
-      prefsRepo.saveSettings(_uiState.value.settings)
-      selectEpisode(0, autoPlay = true)
-      showStatus("已恢复默认剧集：《神探狄仁杰1》")
+      prefsRepo.clearSearchHistory()
+      _uiState.update { it.copy(searchHistory = emptyList()) }
+      showStatus("已清除搜索记录")
     }
   }
 
@@ -1239,6 +1276,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
   fun saveCurrentProgressNow() {
     val state = _uiState.value
+    if (!state.hasMedia) return
     val pos =
       if (!state.settings.useWebParser) exoPlayer.currentPosition.coerceAtLeast(state.currentPositionMs)
       else state.currentPositionMs

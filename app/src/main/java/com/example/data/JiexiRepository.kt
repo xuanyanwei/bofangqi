@@ -399,7 +399,7 @@ class JiexiRepository {
       parsedGroups.indexOfFirst { it.isM3u8 }.takeIf { it >= 0 } ?: 0
 
     return VideoMedia(
-      id = if (src.id == "bfzy" && vodId == "30639") "index30639" else "${src.id}_$vodId",
+      id = "${src.id}_$vodId",
       title = title,
       pageUrl = buildCacheKey(src.id, vodId),
       danmakuId = "${src.id}_$vodId",

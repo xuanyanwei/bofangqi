@@ -403,7 +403,6 @@ fun CinemaPlayerApp(
                 uiState = uiState,
                 onCantPlaySwitchClick = { showParsingLines = true },
                 onOpenVideoInfo = { showVideoInfo = true },
-                onRestoreDefault = viewModel::restoreDefaultDiRenJie,
               )
             }
 
@@ -418,6 +417,7 @@ fun CinemaPlayerApp(
                 onSelectSource = viewModel::selectSourceFlag,
                 onUpdateSearchQuery = viewModel::updateSearchQuery,
                 onExecuteSearch = viewModel::executeSearch,
+                onClearSearchHistory = viewModel::clearSearchHistory,
                 onOpenSearchResult = viewModel::openSearchResult,
                 onOpenPlatformSearch = { platform, kw ->
                   activePlatformSearch = platform to kw
@@ -444,7 +444,6 @@ fun CinemaPlayerApp(
               uiState = uiState,
               onCantPlaySwitchClick = { showParsingLines = true },
               onOpenVideoInfo = { showVideoInfo = true },
-              onRestoreDefault = viewModel::restoreDefaultDiRenJie,
               modifier = Modifier.padding(horizontal = 12.dp),
             )
 
@@ -456,6 +455,7 @@ fun CinemaPlayerApp(
               onSelectSource = viewModel::selectSourceFlag,
               onUpdateSearchQuery = viewModel::updateSearchQuery,
               onExecuteSearch = viewModel::executeSearch,
+              onClearSearchHistory = viewModel::clearSearchHistory,
               onOpenSearchResult = viewModel::openSearchResult,
               onOpenPlatformSearch = { platform, kw ->
                 activePlatformSearch = platform to kw
@@ -691,7 +691,7 @@ private fun FullscreenEpisodeSheet(
               value = matchKeyword,
               onValueChange = { matchKeyword = it },
               label = { Text("输入剧名匹配全集") },
-              placeholder = { Text("例如：神探狄仁杰（勿输集数01）") },
+              placeholder = { Text("例如：庆余年（勿输集数01）") },
               singleLine = true,
               keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
               keyboardActions = KeyboardActions(onSearch = { onQuickMatchEpisodes(matchKeyword) }),
