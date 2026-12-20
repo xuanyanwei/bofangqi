@@ -28,15 +28,21 @@ class JiexiRepository {
   private val sources =
     listOf(
       MacCmsSource(
-        id = "bfzy",
-        label = "暴风资源",
-        apiBase = "https://bfzyapi.com/api.php/provide/vod/",
-        referer = "https://bfzy.tv/",
+        id = "hongniu",
+        label = "红牛资源",
+        apiBase = "https://www.hongniuzy2.com/api.php/provide/vod/",
+        referer = "https://www.hongniuzy2.com/",
+      ),
+      MacCmsSource(
+        id = "guangsu",
+        label = "光速资源",
+        apiBase = "https://api.guangsuapi.com/api.php/provide/vod/",
+        referer = "https://api.guangsuapi.com/",
       ),
       MacCmsSource(
         id = "ffzy",
         label = "非凡资源",
-        apiBase = "https://cj.ffzyapi.com/api.php/provide/vod/",
+        apiBase = "https://api.ffzyapi.com/api.php/provide/vod/",
         referer = "https://ffzy5.tv/",
       ),
       MacCmsSource(
@@ -45,12 +51,25 @@ class JiexiRepository {
         apiBase = "https://cj.lziapi.com/api.php/provide/vod/",
         referer = "https://lzizy1.com/",
       ),
+      MacCmsSource(
+        id = "bfzy",
+        label = "暴风资源",
+        apiBase = "https://bfzyapi.com/api.php/provide/vod/",
+        referer = "https://bfzy.tv/",
+      ),
+      MacCmsSource(
+        id = "ruyi",
+        label = "如意资源",
+        apiBase = "https://cj.rycjapi.com/api.php/provide/vod/",
+        referer = "https://cj.rycjapi.com/",
+      ),
     )
 
   private val client: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(8, TimeUnit.SECONDS)
-      .readTimeout(12, TimeUnit.SECONDS)
+      .dns(SmartDohDns())
+      .connectTimeout(6, TimeUnit.SECONDS)
+      .readTimeout(10, TimeUnit.SECONDS)
       .followRedirects(true)
       .build()
 
@@ -62,28 +81,33 @@ class JiexiRepository {
       if (trimmed.isEmpty() || isHttpUrl(trimmed)) {
         return@withContext emptyList()
       }
-      runCatching {
-        val encoded = URLEncoder.encode(trimmed, "UTF-8")
-        val primary = sources.first()
-        val request =
-          Request.Builder()
-            .url("${primary.apiBase}?ac=list&wd=$encoded")
-            .header("User-Agent", MOBILE_UA)
-            .header("Referer", primary.referer)
-            .build()
-        client.newCall(request).execute().use { response ->
-          if (!response.isSuccessful) return@use emptyList()
-          val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
-            ?: return@use emptyList()
-          val list = json.optJSONArray("list") ?: return@use emptyList()
-          buildList {
-            for (i in 0 until list.length()) {
-              val name = cleanTitle(list.optJSONObject(i)?.optString("vod_name").orEmpty())
-              if (name.isNotBlank()) add(name)
+      val encoded = URLEncoder.encode(trimmed, "UTF-8")
+      // Race across multiple sources so domestic DNS/ISP issues on one source don't break autocomplete
+      for (src in sources) {
+        val found =
+          runCatching {
+            val request =
+              Request.Builder()
+                .url("${src.apiBase}?ac=list&wd=$encoded")
+                .header("User-Agent", MOBILE_UA)
+                .header("Referer", src.referer)
+                .build()
+            client.newCall(request).execute().use { response ->
+              if (!response.isSuccessful) return@use emptyList()
+              val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+                ?: return@use emptyList()
+              val list = json.optJSONArray("list") ?: return@use emptyList()
+              buildList {
+                for (i in 0 until list.length()) {
+                  val name = cleanTitle(list.optJSONObject(i)?.optString("vod_name").orEmpty())
+                  if (name.isNotBlank()) add(name)
+                }
+              }.distinct().take(8)
             }
-          }.distinct().take(8)
-        }
-      }.getOrDefault(emptyList())
+          }.getOrDefault(emptyList())
+        if (found.isNotEmpty()) return@withContext found
+      }
+      emptyList()
     }
 
   suspend fun searchVideos(query: String): Result<List<SearchResultItem>> =
@@ -140,7 +164,7 @@ class JiexiRepository {
           combined
             .distinctBy { "${it.sourceLabel}#${it.vodId}#${it.title}" }
             .sortedByDescending { matchScore(it.title, trimmed) }
-            .take(45)
+            .take(60)
         }
       }
     }
